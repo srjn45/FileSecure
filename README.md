@@ -18,7 +18,7 @@ encrypted with AES-256-GCM into a `secure` subfolder and the originals are remov
 
 It picks the bundle for your computer, checks it against the release's `SHA256SUMS`, and installs it for you alone
 (`~/.local/share/filesecure`, with the `secure` command in `~/.local/bin`): no `sudo`, and no Java needed. Add
-`-s -- --version 4.0.1` after `sh` for a given version, or `-s -- --force` to reinstall. To see what it does first,
+`-s -- --version 4.1.0` after `sh` for a given version, or `-s -- --force` to reinstall. To see what it does first,
 download [install.sh](install.sh) and read it.
 
 **Or by hand**: download from the [latest release](https://github.com/srjn45/FileSecure/releases/latest). The bundles

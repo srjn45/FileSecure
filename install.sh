@@ -5,7 +5,7 @@
 #
 # A version, or a reinstall of the one you have:
 #
-#   curl -fsSL https://raw.githubusercontent.com/srjn45/FileSecure/master/install.sh | sh -s -- --version 4.0.1
+#   curl -fsSL https://raw.githubusercontent.com/srjn45/FileSecure/master/install.sh | sh -s -- --version 4.1.0
 #   curl -fsSL https://raw.githubusercontent.com/srjn45/FileSecure/master/install.sh | sh -s -- --force
 #
 # It picks the release bundle for this computer (Linux x64/arm64, macOS Apple silicon/Intel), checks it against
@@ -23,7 +23,7 @@ main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --version|-v)
-                [ $# -ge 2 ] || fail "--version needs a version, such as 4.0.1"
+                [ $# -ge 2 ] || fail "--version needs a version, such as 4.1.0"
                 version="${2#v}"
                 shift 2
                 ;;
@@ -81,7 +81,7 @@ main() {
     download "$base/SHA256SUMS" "$tmp/SHA256SUMS" \
         || fail "FileSecure $version has no release, or it has no checksums: see https://github.com/$REPO/releases"
     grep -q " $asset\$" "$tmp/SHA256SUMS" \
-        || fail "FileSecure $version has no bundle for $platform. Releases from 4.0.1 on have one; see https://github.com/$REPO/releases"
+        || fail "FileSecure $version has no bundle for $platform. Releases from 4.1.0 on have one; see https://github.com/$REPO/releases"
     download "$base/$asset" "$tmp/$asset" || fail "Could not download $asset."
 
     say "Checking the download..."
