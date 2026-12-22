@@ -1,0 +1,3 @@
+#!/bin/sh
+# FileSecure 4 launcher (Linux, macOS). Installed next to ~/.local/share by install.sh.
+exec java -jar "$(dirname "$0")/../share/filesecure/secure.jar" "$@"

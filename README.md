@@ -1,78 +1,158 @@
-# FileSecure 3
-Command Line utility to make files inaccessible or unreadable to other programs.
+# FileSecure 4
 
-# Prequisite:
+A command line tool that keeps the files of a folder encrypted. Run it in a folder: the files you lock are
+encrypted with AES-256-GCM into a `secure` subfolder and the originals are removed; unlocking puts them back.
 
-Java 8 Runtime
+> **If you forget the password, the files are gone.** There is no recovery code, no reset and no back door.
+> Keep the password somewhere safe, and keep a backup of anything you can't lose.
 
-# Installation:
+- Works on Linux, macOS and Windows with Java 8 or later. No other dependencies, no network.
+- Opens and converts lockers made by [every earlier release](#lockers-from-filesecure-1-2-and-3) (1, 2 and 3).
+- Every encrypted file is written, flushed to disk and read back before its original is deleted.
 
-1. Download & extract FileSecure.zip from builds folder;
+## Install
 
-2. cd to FileSecure
+Get `FileSecure4.zip` ([build it](#build) into `dist/`) and unpack it. You need `java` (8 or later) on your PATH.
 
-> Windows:
+**Linux and macOS**, as yourself, without `sudo`:
 
-3. Execute install.bat
+    cd FileSecure4
+    sh install.sh
 
-4. Add "C:\FileSecure\" to PATH variable 
+This installs `~/.local/bin/secure` and `~/.local/share/filesecure/secure.jar`. If `~/.local/bin` is not on your
+PATH, the script prints the line to add.
 
-> Linux:
+**Windows**: run `install.bat` (no administrator rights needed), then add `%LOCALAPPDATA%\FileSecure` to your PATH.
 
-3. $ sh install.sh (provide the sudo password)
+**Without installing**: run `java -jar /path/to/secure.jar` wherever this page says `secure`.
 
-4. Add "export PATH=$PATH:/opt/FileSecure" to /etc/profile
+**Upgrading from FileSecure 1-3?** The old install (`/opt/FileSecure`, or `C:\FileSecure`) is not removed. Take it
+off your PATH, so that `secure` runs the new version. The old Linux script ran Java with `sudo`, so your old lockers
+may belong to root; if FileSecure 4 can't write to one, take it back first: `sudo chown -R "$USER" <folder>`.
 
-# Usage
+## Use
 
-1. cd to dir in which files needed to be secured and run
+Go to the folder and run `secure` for a menu, or give a command:
 
-    $ secure
+    secure lock --all                 # encrypt every file in this folder and its subfolders
+    secure lock report.pdf photos     # or only some files and folders
+    secure list                       # what is in the locker
+    secure unlock photos/2024         # restore some files or folders
+    secure unlock --all --keep        # restore everything, and keep the encrypted copies too
+    secure passwd                     # change the password: quick, no file is rewritten
+    secure migrate                    # convert a FileSecure 1-3 locker
 
-2. use the option number to select the option
+The first `lock` in a folder asks for a new password, twice. Each folder has its own locker and password.
 
+| Option | |
+|---|---|
+| `--jobs N` | Work on N files at once. The default is 1, best for USB sticks and hard disks; try 4 on an SSD. |
+| `--compress` | With `lock`: compress files before encrypting. Skips types that are already compressed (jpg, mp4, zip, pdf...) and files that don't shrink by at least 10%. |
+| `--dry-run` | Show what would be done and change nothing. |
+| `--keep` | With `unlock`: keep the encrypted copies. |
 
-> Select Secure File
+Good to know:
 
-All the files in the current directory and sub directories will be listed
+- An existing file is never overwritten. If a different file has the name of one being restored, that one is reported
+  and stays in the locker. In the same way, you can't lock a second, different file under a name already in the locker.
+- If a run is interrupted, run the same command again: it picks up where it stopped.
+- Locking needs free space for one extra copy of the largest file (of the N largest with `--jobs N`).
+- `--all` skips symbolic links, and `.jar` files, `secure.sh`, `secure.bat` and `secure.cmd` at the top of the folder.
+  You can still lock those files by naming them.
+- With no terminal, the password is read as a line from standard input, so it works in scripts.
+- Exit codes: 0 done, 1 some files failed, 2 the command could not run, 3 wrong password.
 
-You can either select any one (option number) or all (0) or go back(-1)
+## Lockers from FileSecure 1, 2 and 3
 
-Enter the Secret Key
+FileSecure 4 reads the lockers of every earlier release, made on Windows or on Linux. You don't need the old jar.
+Go to the folder that holds `records.ser` and do one of these:
 
-The selected files will be encrypted and moved to secure folder
+- **`secure migrate`** converts the locker to FileSecure 4. It asks for the old key (version 3 only; each key once if
+  you used several) and for a new password. Files go straight from the old format to the new one, never
+  unencrypted on the disk, and each old file is deleted only after its new copy was checked. If it is interrupted, run
+  it again.
+- **`secure unlock --all`** (or with paths, or `--keep`) restores the files without converting them.
 
+`secure lock` refuses to add files to an old locker until it is migrated.
 
-> Retrive Secured File
+After migrating:
 
-All the secured files in the current directory will be listed
+- The old file list stays as `records.ser.migrated`. For a version 3 locker it **still holds your old key in plain
+  text**: delete it once you have checked the new locker, and don't reuse that key as a password.
+- Files have the date they were locked, because the old releases never stored the original one.
+- If some encrypted files were already missing from the old locker, `migrate` names them, converts the rest and exits
+  with code 1.
 
-You can either select any one (option number) or all (0) or go back(-1)
+### What is compatible
 
-Enter the Secret Key
+| Locker made by | FileSecure 4 | Protection it had |
+|---|---|---|
+| FileSecure 1 (`secure-v2.1.jar`) | unlock, migrate | none: bytes reversed, no password |
+| FileSecure 2 (`secure-v2.1.2.jar`) | unlock, migrate | none: bytes reversed in blocks, no password |
+| FileSecure 3 (`secure-v3.1.jar`, and 3.2) | unlock, migrate | next to none: bytes reversed, key stored next to the files in plain text |
+| FileSecure 4 | everything | AES-256-GCM |
 
-All the selected files will be decrypted
+It only works in that direction: **older releases can't open a FileSecure 4 locker.** They find no `records.ser`, say
+there are no records, and change nothing. An old locker you only partly unlocked with FileSecure 4 still opens with the
+release that made it.
 
+## Security
 
-> Retrive & Remove Secured File
+- The password goes through PBKDF2-HMAC-SHA256 (600,000 rounds, random salt) to unlock a random 256-bit master key,
+  kept encrypted in `secure/locker.fs4`. The password itself is never stored. Every file has its own key, derived from
+  the master key.
+- Contents, names, folders, dates and sizes are encrypted. Changed, cut off or reordered data is detected and refused.
+- **`secure/locker.fs4` is as important as the password.** Without it no file in that locker can be decrypted, so back
+  up the whole `secure` folder, not just parts of it.
 
-All the secured files in the current directory will be listed
+What it does not do:
 
-You can either select any one (option number) or all (0) or go back(-1)
+- It can't make a weak password strong. Someone with a copy of the locker can try passwords for as long as they like.
+- It does not wipe the disk. Deleted originals can sometimes be recovered with forensic tools, above all on SSDs and
+  USB sticks, and copies in backups or cloud folders are not touched. Encrypt the whole disk if that matters.
+- The number of files, their approximate sizes and when they were locked can be seen.
+- Changing the password does not help against someone who has both an old copy of `locker.fs4` and the old password. For
+  that, unlock everything, delete the empty locker and lock again.
+- Files are readable while unlocked, and anyone who controls your computer can see the password as you type it.
 
-Enter the Secret Key
+## Speed
 
-All the selected files will be decrypted and secured file will be deleted
+Measured with `./bench.sh` on a 2017 laptop (Core i7-7700HQ, Samsung SATA SSD, ext4, Java 21), with random data.
+Times are in seconds and run until all data is on the disk. "Released" is the FileSecure 3.1 jar; "fixed" is the
+corrected version 3 code in this repository.
 
+| | Plain copy | v3 released | v3 fixed | v4 | v4 `--jobs 4` |
+|---|---|---|---|---|---|
+| **4,000 files of 20 KB**: lock | 0.8 | 21.2 | 116.2 | 207.2 | 107.6 |
+| **4,000 files of 20 KB**: unlock | | fails (1) | 104.6 | 213.6 | 99.2 |
+| **One 1 GB file**: lock | 8.6 | 9.5 | 9.6 | 14.2 | |
+| **One 1 GB file**: unlock | | not measured | 9.6 | 13.6 | |
 
-> Exit
+(1) Version 3.1 restores only the first file when asked for all of them.
 
-To exit the utility
+The 1 GB rows are the median of three runs; the small-file rows are a single run.
 
+**With many small files, FileSecure 4 is slower than version 3.1 on a real disk**, about 10 times here. That is the
+price of not losing files in a crash: before deleting an original, it makes the disk confirm that the encrypted copy is
+really stored, for every single file, at about 50 ms per file on this SSD. Version 3.1 never waits for the disk. The
+rest of the work is small: on a RAM disk, where that wait costs nothing, the same 4,000 files take 2.1 s to lock
+with FileSecure 4 and 19.5 s with version 3.1. For many small files on an SSD, use `--jobs 4`; it halved the time here.
 
-# Contribute
+With large files the disk sets the pace. FileSecure 4 takes about 1.5 times as long as version 3 because it also
+encrypts the data and reads every file back to check it.
 
-For now I've simply reverted the bytes of the file, but you can add some real Encryption/Decryption algorithms.
+## Build
 
+You need a JDK, 9 or later (the result runs on Java 8):
 
-I will work on adding some other algorithms and creating a GUI for this utility
+    ./build.sh      # dist/secure.jar and dist/FileSecure4.zip
+    ./test.sh       # builds, then runs all tests; ./test.sh Cli runs the classes with Cli in their name
+    ./bench.sh      # the benchmark above
+
+There is no build tool and nothing to download. `src/` has one package per major version: `filesecure`,
+`filesecure2` and `filesecure3` are the old releases, kept because old lockers name their classes, and
+`filesecure4` is the current one. The original zips of the old releases are in `build/`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
