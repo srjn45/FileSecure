@@ -59,6 +59,7 @@ Go to the folder and run `secure` for a menu, or give a command:
     secure unlock --all --keep        # restore everything, and keep the encrypted copies too
     secure passwd                     # change the password: quick, no file is rewritten
     secure migrate                    # convert a FileSecure 1-3 locker
+    secure version                    # which version is installed
 
 The first `lock` in a folder asks for a new password, twice. Each folder has its own locker and password.
 

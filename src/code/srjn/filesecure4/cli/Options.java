@@ -166,6 +166,7 @@ public final class Options {
                 "                                           (--all: every file below it too)",
                 "  secure passwd                            change the password (rewrites secure/locker.fs4 only)",
                 "  secure migrate                           convert a FileSecure 1-3 locker to FileSecure 4",
+                "  secure version                           show the version of FileSecure (also --version, -V)",
                 "",
                 "Options:",
                 "  --path P     with list and unlock: a file, or a folder with all it holds; /photos is",
@@ -173,7 +174,6 @@ public final class Options {
                 "  --jobs N     process N files at once (default 1; 4 suits SSDs, 1 suits USB sticks and disks)",
                 "  --compress   deflate before encrypting (skipped for already-compressed files)",
                 "  --dry-run    show what would be done, change nothing",
-                "  --version    show the version of FileSecure",
                 "",
                 "There is no way to recover the files if the password is forgotten.");
     }
