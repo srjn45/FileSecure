@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 import java.util.zip.CheckedOutputStream;
@@ -26,6 +27,9 @@ import code.srjn.filesecure4.core.Fs4Codec;
 import code.srjn.filesecure4.core.LockerFile;
 import code.srjn.filesecure4.core.MasterKey;
 import code.srjn.filesecure4.core.WrongPasswordException;
+import code.srjn.filesecure4.legacy.LegacyLockers;
+import code.srjn.filesecure4.legacy.LegacyPaths;
+import code.srjn.filesecure4.legacy.LegacyReader;
 
 /**
  * A folder protected by FileSecure 4: the folder itself (the root, whose files get locked) and its
@@ -40,14 +44,14 @@ public final class Workspace {
         NONE,
         /** A FileSecure 4 locker (secure/locker.fs4). */
         V4,
-        /** A FileSecure 1, 2 or 3 locker (secure/records.ser). */
+        /** A FileSecure 1, 2 or 3 locker (records.ser next to secure/) and no FileSecure 4 one. */
         LEGACY,
         /** Something this tool doesn't recognise: it is never touched. */
         UNKNOWN
     }
 
     public static final String SECURE_DIR = "secure";
-    static final String RECORDS = "records.ser";
+    static final String RECORDS = LegacyLockers.RECORDS_FILE;
     private static final Pattern ENCRYPTED_NAME = Pattern.compile("[0-9a-f]{32}\\.fs4");
     /** Files at the top of the folder that belong to the tool itself and are never locked by --all. */
     private static final List<String> TOOL_FILES = Arrays.asList("secure.sh", "secure.bat", "secure.cmd");
@@ -80,8 +84,18 @@ public final class Workspace {
         if (Files.isRegularFile(lockerFile())) {
             return State.V4;
         }
-        if (Files.exists(secureDir.resolve(RECORDS))) {
-            return State.LEGACY;
+        if (Files.isRegularFile(recordsFile())) {
+            try {
+                // the old releases leave an empty list behind when everything was restored: no locker then
+                if (!LegacyLockers.open(root.toFile()).listRecords().isEmpty()) {
+                    return State.LEGACY;
+                }
+            } catch (IOException e) {
+                // unreadable: an old locker we must not touch, or (without secure/) just a file of that name
+                if (Files.exists(secureDir, LinkOption.NOFOLLOW_LINKS)) {
+                    return State.LEGACY;
+                }
+            }
         }
         if (!Files.exists(secureDir, LinkOption.NOFOLLOW_LINKS)) {
             return State.NONE;
@@ -99,6 +113,51 @@ public final class Workspace {
         return State.NONE;
     }
 
+    Path recordsFile() {
+        return root.resolve(RECORDS);
+    }
+
+    /**
+     * The FileSecure 1-3 locker here, or null if there is none. Next to a FileSecure 4 locker (a migration
+     * that was cut off) an unreadable records.ser is not ours, so that is null too.
+     */
+    LegacyReader legacy(State state) throws IOException {
+        if (state != State.LEGACY && state != State.V4 || !Files.isRegularFile(recordsFile())) {
+            return null;
+        }
+        try {
+            LegacyReader reader = LegacyLockers.open(root.toFile());
+            return reader.listRecords().isEmpty() ? null : reader;
+        } catch (IOException e) {
+            if (state == State.V4) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    /** How many files next to a FileSecure 4 locker are still in the old format (an unfinished migration). */
+    int unmigrated(State state) throws IOException {
+        LegacyReader reader = state == State.V4 ? legacy(state) : null;
+        return reader == null ? 0 : LegacyOperations.present(reader).size();
+    }
+
+    /** Fails if files can't be locked here: an old or unknown locker, or an unfinished migration. */
+    void requireLockable(State s) throws IOException, CliException {
+        if (s == State.LEGACY || s == State.UNKNOWN) {
+            throw new CliException(describe(s), CliException.LOCKER);
+        }
+        int left = unmigrated(s);
+        if (left > 0) {
+            throw new CliException(unfinished(left) + " before locking more files.", CliException.LOCKER);
+        }
+    }
+
+    static String unfinished(int left) {
+        return left + " file" + (left == 1 ? " is" : "s are") + " still in the old FileSecure 1-3 format: run "
+                + "`secure migrate` to finish the migration";
+    }
+
     /** Fails unless there is a FileSecure 4 locker here. */
     void requireV4() throws IOException, CliException {
         State s = state();
@@ -113,9 +172,15 @@ public final class Workspace {
             case NONE:
                 return "There is no locker in " + root + " (lock some files first).";
             case LEGACY:
-                return "This folder has a FileSecure 1-3 locker (secure/" + RECORDS + "). This build of "
-                        + "FileSecure 4 can't open it yet: use the release that made it, or `secure migrate` "
-                        + "once it is available. Nothing was changed.";
+                try {
+                    LegacyLockers.open(root.toFile());
+                } catch (IOException e) {
+                    return "This folder has a FileSecure 1-3 locker that can't be read (" + e.getMessage()
+                            + "). Nothing was changed.";
+                }
+                return "This folder has a FileSecure 1-3 locker (" + RECORDS + "). Run `secure migrate` to "
+                        + "convert it to FileSecure 4, or `secure unlock` to restore its files. "
+                        + "Nothing was changed.";
             case UNKNOWN:
             default:
                 return "The folder " + secureDir + " holds files FileSecure doesn't recognise; it is left "
@@ -148,7 +213,7 @@ public final class Workspace {
     /** Asks for the password and opens the locker. */
     MasterKey unlock() throws IOException, CliException {
         LockerFile header = LockerFile.read(lockerFile());
-        char[] pw = askPassword("Password: ");
+        char[] pw = askPassword("Password: ", "password");
         try {
             return header.unlock(pw);
         } catch (WrongPasswordException e) {
@@ -175,7 +240,7 @@ public final class Workspace {
     void changePassword(boolean dryRun) throws IOException, CliException {
         requireV4();
         LockerFile header = LockerFile.read(lockerFile());
-        char[] old = askPassword("Current password: ");
+        char[] old = askPassword("Current password: ", "password");
         char[] pw = null;
         try {
             try {
@@ -202,19 +267,20 @@ public final class Workspace {
         }
     }
 
-    private char[] askPassword(String prompt) throws IOException, CliException {
+    /** Asks for a password; {@code what} is what the messages call it ("password" or "key"). */
+    char[] askPassword(String prompt, String what) throws IOException, CliException {
         char[] pw = term.readPassword(prompt);
         if (pw == null) {
-            throw new CliException("No password given.", CliException.USAGE);
+            throw new CliException("No " + what + " given.", CliException.USAGE);
         }
         if (pw.length == 0) {
-            throw new CliException("The password must not be empty.", CliException.USAGE);
+            throw new CliException("The " + what + " must not be empty.", CliException.USAGE);
         }
         return pw;
     }
 
     private char[] askNewPassword(String prompt) throws IOException, CliException {
-        char[] pw = askPassword(prompt);
+        char[] pw = askPassword(prompt, "password");
         char[] again = term.readPassword("Repeat it: ");
         try {
             if (again == null || !Arrays.equals(pw, again)) {
@@ -268,6 +334,9 @@ public final class Workspace {
         }
         scan.entries.sort((a, b) -> {
             int c = a.path().compareTo(b.path());
+            if (c == 0) {
+                c = Long.compare(b.meta.mtimeMillis(), a.meta.mtimeMillis()); // the newest first
+            }
             return c != 0 ? c : a.file.compareTo(b.file);
         });
         if (!scan.damaged.isEmpty()) {
@@ -299,21 +368,27 @@ public final class Workspace {
 
     /** Entries whose path is one of {@code selectors} or lies under one (a folder). */
     List<Entry> select(Scan scan, List<String> selectors, List<String> unmatched) throws CliException {
+        return select(scan.entries, Entry::path, selectors, unmatched);
+    }
+
+    /** The items whose path is one of {@code selectors} or lies under one; all of them without selectors. */
+    <T> List<T> select(List<T> items, Function<T, String> path, List<String> selectors, List<String> unmatched)
+            throws CliException {
         if (selectors.isEmpty()) {
-            return new ArrayList<>(scan.entries);
+            return new ArrayList<>(items);
         }
-        List<Entry> out = new ArrayList<>();
-        boolean[] taken = new boolean[scan.entries.size()];
+        List<T> out = new ArrayList<>();
+        boolean[] taken = new boolean[items.size()];
         for (String s : selectors) {
             String rel = relativeArg(s);
             boolean any = false;
             for (int i = 0; i < taken.length; i++) {
-                String p = scan.entries.get(i).path();
+                String p = path.apply(items.get(i));
                 if (rel.isEmpty() || p.equals(rel) || p.startsWith(rel + "/")) {
                     any = true;
                     if (!taken[i]) {
                         taken[i] = true;
-                        out.add(scan.entries.get(i));
+                        out.add(items.get(i));
                     }
                 }
             }
@@ -321,7 +396,7 @@ public final class Workspace {
                 unmatched.add(s);
             }
         }
-        out.sort((a, b) -> a.path().compareTo(b.path()));
+        out.sort((a, b) -> path.apply(a).compareTo(path.apply(b)));
         return out;
     }
 
@@ -360,6 +435,20 @@ public final class Workspace {
         return t;
     }
 
+    /**
+     * Where a FileSecure 1-3 record is restored to. Unlike v4, the old releases could lock a file that was
+     * in secure/ itself, so that is allowed, but never under a name the locker uses.
+     */
+    Path legacyTarget(String recordPath) throws IOException {
+        Path t = LegacyPaths.resolve(root.toFile(), recordPath).toPath().normalize();
+        String name = SafeIo.name(t);
+        if (!t.startsWith(root) || t.equals(root) || t.equals(secureDir) || t.equals(recordsFile())
+                || inLocker(t) && (name.endsWith(Fs4Codec.EXTENSION) || name.endsWith(".encrypt"))) {
+            throw new IOException("refusing to restore to " + t);
+        }
+        return t;
+    }
+
     boolean inLocker(Path p) {
         return p.startsWith(secureDir);
     }
@@ -368,7 +457,7 @@ public final class Workspace {
 
     /**
      * The files to lock: every file under the root ({@code all}) or under the given paths, skipping the
-     * locker, symbolic links and the tool's own files. Unfinished restores (*.fs4.part) found on the way
+     * locker, symbolic links and the tool's own files (an old release's records.ser too). Unfinished restores (*.fs4.part) found on the way
      * are removed: their encrypted copy is still in the locker. Sorted by path, no duplicates.
      */
     Map<String, Path> lockCandidates(List<String> args, boolean all) throws IOException, CliException {
@@ -426,6 +515,9 @@ public final class Workspace {
                     if (Files.deleteIfExists(file)) {
                         stale.add(relative(file));
                     }
+                    return FileVisitResult.CONTINUE;
+                }
+                if (file.equals(recordsFile()) && LegacyLockers.isReadable(root.toFile())) {
                     return FileVisitResult.CONTINUE;
                 }
                 if (file.getParent().equals(root) && (TOOL_FILES.contains(name)

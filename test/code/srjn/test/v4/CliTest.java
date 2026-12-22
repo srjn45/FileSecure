@@ -520,7 +520,7 @@ public class CliTest {
     public void testOldAndUnknownLockersAreNotTouched() throws Exception {
         inTemp(dir -> {
             write(dir, "a.txt", new byte[] { 1 });
-            write(dir, "secure/records.ser", new byte[] { 1, 2, 3 });
+            write(dir, "records.ser", new byte[] { 1, 2, 3 }); // an old locker we can't read
             write(dir, "secure/123.encrypt", new byte[] { 4 });
             for (String[] args : new String[][] { { "lock", "--all" }, { "unlock", "--all" }, { "list" },
                     { "passwd" }, { "migrate" } }) {
@@ -528,10 +528,11 @@ public class CliTest {
                 assertEquals(2, r.code, Arrays.toString(args) + " " + r);
                 assertEquals(3, r.unanswered, "no password asked for " + Arrays.toString(args));
             }
-            assertEquals(Arrays.asList("123.encrypt", "records.ser"), lockerNames(dir), "old locker untouched");
+            assertEquals(Arrays.asList("123.encrypt"), lockerNames(dir), "old locker untouched");
+            assertArrayEquals(new byte[] { 1, 2, 3 }, Files.readAllBytes(dir.resolve("records.ser")), "records untouched");
             assertTrue(Files.exists(dir.resolve("a.txt")), "file untouched");
 
-            Files.delete(dir.resolve("secure/records.ser"));
+            Files.delete(dir.resolve("records.ser"));
             Run unknown = run(dir, answers("pw", "pw"), "lock", "--all");
             assertEquals(2, unknown.code, unknown.toString());
             assertTrue(unknown.output.contains("doesn't recognise"), unknown.toString());

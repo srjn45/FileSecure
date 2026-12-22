@@ -10,13 +10,13 @@ import java.util.Deque;
 import code.srjn.filesecure4.cli.Terminal;
 
 /** A terminal that answers prompts (lines and passwords alike) from a script and records the output. */
-final class ScriptedTerminal implements Terminal {
+public final class ScriptedTerminal implements Terminal {
 
     private final Deque<String> lines = new ArrayDeque<>();
     private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
     private final PrintStream out;
 
-    ScriptedTerminal(String... answers) {
+    public ScriptedTerminal(String... answers) {
         lines.addAll(Arrays.asList(answers));
         try {
             out = new PrintStream(bytes, true, "UTF-8");
@@ -25,7 +25,7 @@ final class ScriptedTerminal implements Terminal {
         }
     }
 
-    String output() {
+    public String output() {
         try {
             return bytes.toString("UTF-8");
         } catch (UnsupportedEncodingException e) {
@@ -33,7 +33,7 @@ final class ScriptedTerminal implements Terminal {
         }
     }
 
-    int unanswered() {
+    public int unanswered() {
         return lines.size();
     }
 

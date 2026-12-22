@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.TreeSet;
 
 import code.srjn.filesecure4.core.MasterKey;
+import code.srjn.filesecure4.legacy.LegacyReader;
+import code.srjn.filesecure4.legacy.LegacyRecord;
 
 /** Runs one command line, or the interactive menu when no command is given. */
 public final class Cli {
@@ -71,29 +73,81 @@ public final class Cli {
                 ws.changePassword(o.dryRun);
                 return 0;
             case "migrate":
-                throw new CliException(
-                        "`secure migrate` (FileSecure 1-3 lockers to FileSecure 4) is not in this build yet.",
-                        CliException.LOCKER);
+                return migrate(ops, o.dryRun);
             default:
                 throw new CliException("Unknown command: " + o.command, CliException.USAGE);
         }
     }
 
+    /**
+     * Restores from whatever locker is here: v4, v1-v3, or both when a migration was cut off (then each
+     * file from the one that holds it).
+     */
     private int unlock(Operations ops, List<String> selectors, boolean keep, boolean dryRun)
             throws IOException, CliException {
-        ws.requireV4();
-        MasterKey master = ws.unlock();
-        try {
-            Workspace.Scan scan = ws.scan(master);
-            List<String> unmatched = new ArrayList<>();
-            List<Entry> chosen = ws.select(scan, selectors, unmatched);
-            for (String u : unmatched) {
-                out.println("Not in the locker: " + u);
+        Workspace.State state = ws.state();
+        LegacyReader legacy = ws.legacy(state);
+        if (legacy == null) {
+            ws.requireV4();
+        }
+        int code = 0;
+        List<LegacyRecord> old = Collections.emptyList();
+        List<String> unmatched = new ArrayList<>();
+        if (legacy != null) {
+            // next to a v4 locker, a record without its file was already migrated
+            old = ws.select(state == Workspace.State.V4 ? LegacyOperations.present(legacy) : legacy.listRecords(),
+                    LegacyRecord::path, selectors, unmatched);
+        }
+        if (state == Workspace.State.V4) {
+            MasterKey master = ws.unlock();
+            try {
+                Workspace.Scan scan = ws.scan(master);
+                List<String> notInV4 = new ArrayList<>();
+                List<Entry> chosen = ws.select(scan, selectors, notInV4);
+                if (legacy == null) {
+                    unmatched = notInV4;
+                } else {
+                    unmatched.retainAll(notInV4);
+                }
+                code = scan.damaged.isEmpty() ? 0 : 1;
+                if (!chosen.isEmpty() || old.isEmpty()) {
+                    code = Math.max(code, ops.unlock(master, chosen, keep, dryRun));
+                }
+            } finally {
+                master.destroy();
             }
-            int code = ops.unlock(master, chosen, keep, dryRun);
-            return unmatched.isEmpty() && scan.damaged.isEmpty() ? code : Math.max(code, 1);
-        } finally {
-            master.destroy();
+        }
+        for (String u : unmatched) {
+            out.println("Not in the locker: " + u);
+        }
+        if (!old.isEmpty() || state == Workspace.State.LEGACY) {
+            code = Math.max(code, new LegacyOperations(ws, ops, legacy).unlock(old, keep, dryRun));
+        }
+        return unmatched.isEmpty() ? code : Math.max(code, 1);
+    }
+
+    private int migrate(Operations ops, boolean dryRun) throws IOException, CliException {
+        Workspace.State state = ws.state();
+        LegacyReader legacy = ws.legacy(state);
+        if (legacy != null) {
+            return new LegacyOperations(ws, ops, legacy).migrate(state, dryRun);
+        }
+        if (state == Workspace.State.V4) {
+            out.println("This is already a FileSecure 4 locker: nothing to migrate.");
+            return 0;
+        }
+        if (state == Workspace.State.NONE) {
+            throw new CliException("There is no FileSecure 1-3 locker in " + ws.root() + ": nothing to migrate.",
+                    CliException.LOCKER);
+        }
+        throw new CliException(ws.describe(state), CliException.LOCKER);
+    }
+
+    /** Says so when files next to the v4 locker still wait to be migrated. */
+    private void noteUnmigrated() throws IOException {
+        int left = ws.unmigrated(ws.state());
+        if (left > 0) {
+            out.println("Note: " + Workspace.unfinished(left) + ".");
         }
     }
 
@@ -104,6 +158,7 @@ public final class Cli {
             Workspace.Scan scan = ws.scan(master);
             List<String> unmatched = new ArrayList<>();
             ops.list(ws.select(scan, selectors, unmatched));
+            noteUnmigrated();
             for (String u : unmatched) {
                 out.println("Not in the locker: " + u);
             }
@@ -126,6 +181,10 @@ public final class Cli {
             out.println("4. List locked files");
             out.println("5. Change password");
             out.println("6. Exit");
+            boolean old = hasLegacy();
+            if (old) {
+                out.println("7. Convert the FileSecure 1-3 locker here to FileSecure 4");
+            }
             String line = term.readLine("> ");
             if (line == null) {
                 out.println();
@@ -148,8 +207,14 @@ public final class Cli {
                         break;
                     case "6":
                         return 0;
+                    case "7":
+                        if (old) {
+                            migrate(ops, false);
+                            break;
+                        }
+                        // fall through
                     default:
-                        out.println("Please type a number from 1 to 6.");
+                        out.println("Please type a number from 1 to " + (old ? 7 : 6) + ".");
                 }
             } catch (CliException e) {
                 out.println(e.getMessage());
@@ -159,11 +224,16 @@ public final class Cli {
         }
     }
 
-    private void menuLock(Operations ops, Options o) throws IOException, CliException {
-        Workspace.State state = ws.state();
-        if (state == Workspace.State.LEGACY || state == Workspace.State.UNKNOWN) {
-            throw new CliException(ws.describe(state), CliException.LOCKER);
+    private boolean hasLegacy() {
+        try {
+            return ws.legacy(ws.state()) != null;
+        } catch (IOException e) {
+            return false; // unreadable; lock and unlock say why
         }
+    }
+
+    private void menuLock(Operations ops, Options o) throws IOException, CliException {
+        ws.requireLockable(ws.state());
         Map<String, java.nio.file.Path> all = ws.lockCandidates(Collections.<String>emptyList(), true);
         if (all.isEmpty()) {
             out.println("No files to lock.");
@@ -185,7 +255,25 @@ public final class Cli {
     }
 
     private void menuUnlock(Operations ops, boolean keep) throws IOException, CliException {
+        Workspace.State state = ws.state();
+        if (state == Workspace.State.LEGACY) {
+            LegacyReader legacy = ws.legacy(state);
+            List<LegacyRecord> records = legacy.listRecords();
+            for (int i = 0; i < records.size(); i++) {
+                out.println((i + 1) + ". " + records.get(i).path());
+            }
+            List<Integer> picked = pick(records.size());
+            if (picked != null) {
+                List<LegacyRecord> chosen = new ArrayList<>();
+                for (int i : picked) {
+                    chosen.add(records.get(i));
+                }
+                new LegacyOperations(ws, ops, legacy).unlock(chosen, keep, false);
+            }
+            return;
+        }
         ws.requireV4();
+        noteUnmigrated();
         MasterKey master = ws.unlock();
         try {
             Workspace.Scan scan = ws.scan(master);

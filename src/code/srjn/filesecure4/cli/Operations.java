@@ -49,17 +49,45 @@ public final class Operations {
     }
 
     /** One worker's reusable codec (about 3 MiB of buffers) and read buffer. */
-    private static final class Worker {
+    static final class Worker {
         final Fs4Codec codec = new Fs4Codec();
         final byte[] buf = new byte[VERIFY_BUFFER];
     }
 
-    private interface Task<T> {
+    interface Task<T> {
         void run(T item, Worker w) throws Exception;
     }
 
+    /** Opens the plain bytes of a file to encrypt. */
+    interface Source {
+        InputStream open() throws IOException;
+    }
+
+    /** Fails if the file being encrypted changed meanwhile. */
+    interface Check {
+        void run() throws IOException;
+    }
+
+    /** A protected file to restore, from a FileSecure 4 locker or an old one. */
+    interface Locked {
+        String path();
+
+        long size();
+
+        long mtimeMillis();
+
+        /** Writes the original bytes to {@code out}, failing if they are not all there. */
+        void copyTo(OutputStream out, Worker w) throws IOException;
+
+        /** CRC-32 of the original bytes. */
+        long crc(Worker w) throws IOException;
+
+        /** Removes the encrypted copy: the file was restored and checked. */
+        void remove() throws IOException;
+    }
+
     /** Runs {@code task} on every item with {@code jobs} workers; returns how many failed (each is reported). */
-    private <T> int forEach(List<T> items, Progress progress, Task<T> task, java.util.function.Function<T, String> name)
+    <T> int forEach(List<T> items, Progress progress, Task<T> task, java.util.function.Function<T, String> name)
             throws IOException {
         AtomicInteger failed = new AtomicInteger();
         ThreadLocal<Worker> workers = ThreadLocal.withInitial(Worker::new);
@@ -115,7 +143,7 @@ public final class Operations {
         return failed.get();
     }
 
-    private void summary(String verb, Progress p, int failed) {
+    void summary(String verb, Progress p, int failed) {
         double s = p.seconds();
         out.println(verb + " " + p.files() + " file" + (p.files() == 1 ? "" : "s") + " (" + Progress.size(p.bytes())
                 + ") in " + Progress.duration(s) + ", " + Progress.rate(s > 0 ? p.bytes() / s : 0) + "."
@@ -130,9 +158,7 @@ public final class Operations {
      */
     public int lock(Map<String, Path> sources, boolean compress, boolean dryRun) throws IOException, CliException {
         Workspace.State state = ws.state();
-        if (state == Workspace.State.LEGACY || state == Workspace.State.UNKNOWN) {
-            throw new CliException(ws.describe(state), CliException.LOCKER);
-        }
+        ws.requireLockable(state);
         if (sources.isEmpty()) {
             out.println("No files to lock.");
             return 0;
@@ -189,25 +215,40 @@ public final class Operations {
             throw new IOException("a different file by this name is already in the locker; unlock that first");
         }
 
+        FileMetadata written = store(master, rel, before.size(), before.lastModifiedTime().toMillis(),
+                () -> Files.newInputStream(src), compress, () -> {
+                    BasicFileAttributes after = Files.readAttributes(src, BasicFileAttributes.class,
+                            LinkOption.NOFOLLOW_LINKS);
+                    if (after.size() != before.size() || !after.lastModifiedTime().equals(before.lastModifiedTime())) {
+                        throw new IOException("it changed while it was being locked; left as it was");
+                    }
+                }, progress, w);
+        Files.delete(src);
+        progress.fileDone();
+        progress.say("Locked      " + rel + (written.compressed() ? " (compressed)" : ""));
+    }
+
+    /**
+     * Encrypts {@code source} into a new file in the locker: .part, fsync, rename, then read back and
+     * compared. When this returns, the encrypted copy is safely on disk; on failure nothing is left behind.
+     */
+    FileMetadata store(MasterKey master, String rel, long size, long mtimeMillis, Source source, boolean compress,
+            Check unchanged, Progress progress, Worker w) throws IOException {
         byte[] id = Fs4Codec.newFileId();
         Path fin = ws.secureDir.resolve(Fs4Codec.fileName(id));
         Path part = fin.resolveSibling(SafeIo.name(fin) + SafeIo.PART);
-        FileMetadata meta = new FileMetadata(rel, before.size(), before.lastModifiedTime().toMillis(), false);
+        FileMetadata meta = new FileMetadata(rel, size, mtimeMillis, false);
         CRC32 crc = new CRC32();
         FileMetadata written;
         boolean renamed = false;
         try {
-            try (InputStream in = new CheckedInputStream(new SafeIo.CountingInput(Files.newInputStream(src), progress),
-                    crc);
+            try (InputStream in = new CheckedInputStream(new SafeIo.CountingInput(source.open(), progress), crc);
                     FileChannel ch = FileChannel.open(part, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                 OutputStream o = Channels.newOutputStream(ch);
                 written = w.codec.encrypt(master, id, meta, in, compress, o);
                 ch.force(true);
             }
-            BasicFileAttributes after = Files.readAttributes(src, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (after.size() != before.size() || !after.lastModifiedTime().equals(before.lastModifiedTime())) {
-                throw new IOException("it changed while it was being locked; left as it was");
-            }
+            unchanged.run();
             SafeIo.moveNew(part, fin);
             renamed = true;
             SafeIo.fsyncDir(ws.secureDir);
@@ -222,9 +263,7 @@ public final class Operations {
             }
             throw e;
         }
-        Files.delete(src);
-        progress.fileDone();
-        progress.say("Locked      " + rel + (written.compressed() ? " (compressed)" : ""));
+        return written;
     }
 
     // ------------------------------------------------------------------ unlock
@@ -264,23 +303,70 @@ public final class Operations {
         int failed = forEach(items, progress, (item, w) -> {
             Path target = ws.target(item.getKey());
             for (Entry e : item.getValue()) {
-                restoreOne(master, e, target, keep, progress, w);
+                restoreOne(new LockedV4(master, e), target, keep, progress, w);
             }
         }, Map.Entry::getKey);
         summary("Unlocked", progress, failed);
         return failed > 0 ? 1 : 0;
     }
 
-    private void restoreOne(MasterKey master, Entry e, Path target, boolean keep, Progress progress, Worker w)
+    private static final class LockedV4 implements Locked {
+        private final MasterKey master;
+        private final Entry e;
+
+        LockedV4(MasterKey master, Entry e) {
+            this.master = master;
+            this.e = e;
+        }
+
+        @Override
+        public String path() {
+            return e.path();
+        }
+
+        @Override
+        public long size() {
+            return e.meta.size();
+        }
+
+        @Override
+        public long mtimeMillis() {
+            return e.meta.mtimeMillis();
+        }
+
+        @Override
+        public void copyTo(OutputStream out, Worker w) throws IOException {
+            try (InputStream in = Files.newInputStream(e.file)) {
+                Fs4Codec.Decryption d = w.codec.open(master, in);
+                if (!d.metadata().path().equals(e.path())) {
+                    throw new IOException("the encrypted file changed since it was listed");
+                }
+                d.decryptTo(out);
+            }
+        }
+
+        @Override
+        public long crc(Worker w) throws IOException {
+            return Workspace.contentCrc(w.codec, master, e.file, e.meta);
+        }
+
+        @Override
+        public void remove() throws IOException {
+            Files.delete(e.file);
+        }
+    }
+
+    /** Restores one file to {@code target}, checks it, and only then (without {@code keep}) removes the copy. */
+    void restoreOne(Locked e, Path target, boolean keep, Progress progress, Worker w)
             throws IOException {
         String rel = e.path();
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-            if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && Files.size(target) == e.meta.size()
-                    && SafeIo.crc(target, w.buf) == Workspace.contentCrc(w.codec, master, e.file, e.meta)) {
+            if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && Files.size(target) == e.size()
+                    && SafeIo.crc(target, w.buf) == e.crc(w)) {
                 if (!keep) {
-                    Files.delete(e.file);
+                    e.remove();
                 }
-                progress.addBytes(e.meta.size());
+                progress.addBytes(e.size());
                 progress.fileDone();
                 progress.say("Unlocked    " + rel + " (it was already there)");
                 return;
@@ -293,22 +379,17 @@ public final class Operations {
         CRC32 crc = new CRC32();
         boolean renamed = false;
         try {
-            try (InputStream in = Files.newInputStream(e.file);
-                    FileChannel ch = FileChannel.open(part, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-                            StandardOpenOption.TRUNCATE_EXISTING)) {
-                Fs4Codec.Decryption d = w.codec.open(master, in);
-                if (!d.metadata().path().equals(rel)) {
-                    throw new IOException("the encrypted file changed since it was listed");
-                }
-                d.decryptTo(new CheckedOutputStream(new SafeIo.CountingOutput(Channels.newOutputStream(ch), progress),
-                        crc));
+            try (FileChannel ch = FileChannel.open(part, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING)) {
+                e.copyTo(new CheckedOutputStream(new SafeIo.CountingOutput(Channels.newOutputStream(ch), progress),
+                        crc), w);
                 ch.force(true);
             }
-            Files.setLastModifiedTime(part, FileTime.fromMillis(e.meta.mtimeMillis()));
+            Files.setLastModifiedTime(part, FileTime.fromMillis(e.mtimeMillis()));
             SafeIo.moveNew(part, target);
             renamed = true;
             SafeIo.fsyncDir(parent);
-            if (Files.size(target) != e.meta.size() || SafeIo.crc(target, w.buf) != crc.getValue()) {
+            if (Files.size(target) != e.size() || SafeIo.crc(target, w.buf) != crc.getValue()) {
                 throw new IOException("verification failed: the restored file doesn't read back the same; "
                         + "the encrypted copy is kept");
             }
@@ -320,7 +401,7 @@ public final class Operations {
             throw ex;
         }
         if (!keep) {
-            Files.delete(e.file);
+            e.remove();
         }
         progress.fileDone();
         progress.say("Unlocked    " + rel);
