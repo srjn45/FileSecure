@@ -63,6 +63,9 @@ public final class Cli {
             case "help":
                 out.println(Options.usage());
                 return 0;
+            case "version":
+                out.println("FileSecure " + Options.version());
+                return 0;
             case "lock":
                 return ops.lock(ws.lockCandidates(o.paths, o.all), o.compress, o.dryRun);
             case "unlock":

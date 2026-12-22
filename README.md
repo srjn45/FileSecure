@@ -155,6 +155,29 @@ There is no build tool and nothing to download. `src/` has one package per major
 `filesecure2` and `filesecure3` are the old releases, kept because old lockers name their classes, and
 `filesecure4` is the current one. The original zips of the old releases are in `build/`.
 
+## Releases
+
+Every release is on the [Releases page](https://github.com/srjn45/FileSecure/releases), with its zip, jar and
+SHA-256 checksums. `secure --version` shows which one you have.
+
+| Tag | What it is |
+|---|---|
+| `v4.x.x` | FileSecure 4: AES-GCM, no stored password; opens and migrates lockers from 1-3 |
+| `v3.0.0` | FileSecure 3 (2017): secret key, stored in `records.ser` in plain text |
+| `v2.0.0` | FileSecure 2 (2017): no password, files reversed in 10 MB chunks |
+| `v1.0.0` | FileSecure 1 (2017): no password, whole files reversed |
+
+To make a release, tag a commit on `master` with its version and push the tag:
+
+    git tag -a v4.1.0 -m "FileSecure 4.1.0" -m "What changed, for the release notes."
+    git push origin v4.1.0
+
+The [release workflow](.github/workflows/release.yml) then runs the tests, builds with the version taken from the tag,
+checks that `secure --version` says it, and publishes the release with `FileSecure-4.1.0.zip`, `secure-4.1.0.jar` and
+`SHA256SUMS`. The tag message (after its first line) goes first in the release notes, followed by the list of changes
+since the previous release. A tag with a suffix, such as `v4.1.0-rc.1`, makes a pre-release. If the tests fail, nothing
+is published: fix it, then delete the tag (`git push --delete origin v4.1.0`) and tag again.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

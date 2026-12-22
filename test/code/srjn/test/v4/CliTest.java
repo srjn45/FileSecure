@@ -158,6 +158,9 @@ public class CliTest {
         assertEquals(null, Options.parse().command, "no command: menu");
         assertEquals(3, Options.parse("-j", "3").jobs, "menu with -j");
         assertEquals("help", Options.parse("--help").command, "help");
+        assertEquals("version", Options.parse("--version").command, "--version");
+        assertEquals("version", Options.parse("-V").command, "-V");
+        assertEquals("version", Options.parse("version").command, "version command");
         assertEquals(Arrays.asList("--weird"), Options.parse("lock", "--", "--weird").paths, "-- ends options");
         assertEquals(1, Options.parse("list").jobs, "default jobs");
     }
@@ -182,6 +185,10 @@ public class CliTest {
             Run h = run(dir, answers(), "help");
             assertEquals(0, h.code, "help");
             assertTrue(h.output.contains("secure unlock"), h.toString());
+            Run v = run(dir, answers(), "--version");
+            assertEquals(0, v.code, "version");
+            assertTrue(v.output.startsWith("FileSecure "), v.toString());
+            assertTrue(Files.notExists(dir.resolve("secure")), "--version touches nothing");
         });
     }
 

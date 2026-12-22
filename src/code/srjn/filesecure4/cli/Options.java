@@ -8,10 +8,10 @@ import java.util.List;
 public final class Options {
 
     public static final List<String> COMMANDS = Arrays.asList("lock", "unlock", "list", "passwd", "migrate",
-            "help");
+            "help", "version");
     public static final int MAX_JOBS = 64;
 
-    /** lock, unlock, list, passwd, migrate, help; null for the interactive menu. */
+    /** lock, unlock, list, passwd, migrate, help, version; null for the interactive menu. */
     public String command;
     public final List<String> paths = new ArrayList<>();
     public boolean all;
@@ -78,6 +78,10 @@ public final class Options {
                 case "--help":
                     o.command = "help";
                     break;
+                case "-V":
+                case "--version":
+                    o.command = "version";
+                    break;
                 default:
                     throw new CliException("Unknown option: " + a, CliException.USAGE);
             }
@@ -99,7 +103,7 @@ public final class Options {
     }
 
     private void check() throws CliException {
-        if (command == null || command.equals("help")) {
+        if (command == null || command.equals("help") || command.equals("version")) {
             if (!paths.isEmpty() || all || keep) {
                 throw new CliException("Name a command (lock, unlock, ...) for these arguments", CliException.USAGE);
             }
@@ -125,6 +129,15 @@ public final class Options {
         }
     }
 
+    /**
+     * The release version, stamped into the jar's manifest by build.sh from the git tag
+     * (FS_VERSION=4.0.0 ./build.sh); "dev" for a build without one.
+     */
+    public static String version() {
+        String v = Options.class.getPackage() != null ? Options.class.getPackage().getImplementationVersion() : null;
+        return v != null && !v.isEmpty() ? v : "dev";
+    }
+
     public static String usage() {
         return String.join(System.lineSeparator(),
                 "FileSecure 4: keeps the files of this folder encrypted in ./secure",
@@ -142,6 +155,7 @@ public final class Options {
                 "  --jobs N     process N files at once (default 1; 4 suits SSDs, 1 suits USB sticks and disks)",
                 "  --compress   deflate before encrypting (skipped for already-compressed files)",
                 "  --dry-run    show what would be done, change nothing",
+                "  --version    show the version of FileSecure",
                 "",
                 "There is no way to recover the files if the password is forgotten.");
     }

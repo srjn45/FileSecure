@@ -1,0 +1,76 @@
+# Publishes a GitHub release whenever a version tag is pushed:
+#   git tag -a v4.1.0 -m "FileSecure 4.1.0" && git push origin v4.1.0
+# It runs the tests, builds with the version taken from the tag, and attaches the zip, the jar and checksums.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Version from the tag
+        id: version
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Tag $tag is not a version like v4.1.0"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;; *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;; esac
+
+      - name: Test
+        run: ./test.sh
+
+      - name: Build
+        run: FS_VERSION="${{ steps.version.outputs.version }}" ./build.sh
+
+      - name: Check the built version
+        run: |
+          got="$(java -jar dist/secure.jar --version)"
+          test "$got" = "FileSecure ${{ steps.version.outputs.version }}" || { echo "::error::jar says '$got'"; exit 1; }
+
+      - name: Name the files after the version
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          mkdir -p upload
+          cp dist/FileSecure4.zip "upload/FileSecure-$v.zip"
+          cp dist/secure.jar "upload/secure-$v.jar"
+          (cd upload && sha256sum * > SHA256SUMS)
+          cat upload/SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          notes="$(git tag -l --format='%(contents:body)' "$tag")"
+          args=(--verify-tag --title "FileSecure ${{ steps.version.outputs.version }}" --generate-notes)
+          if [ -n "$notes" ]; then args+=(--notes "$notes"); fi
+          if [ "${{ steps.version.outputs.prerelease }}" = "true" ]; then args+=(--prerelease); fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" upload/* --clobber
+          else
+            gh release create "$tag" upload/* "${args[@]}"
+          fi
