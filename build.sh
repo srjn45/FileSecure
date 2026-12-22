@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-MAIN_CLASS="code.srjn.filesecure3.Secure"
+MAIN_CLASS="code.srjn.filesecure4.Secure"
 
 rm -rf out/classes
 mkdir -p out/classes dist
