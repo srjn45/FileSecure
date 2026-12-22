@@ -2,3 +2,4 @@
 *.bat text eol=crlf
 *.sh  text eol=lf
 install/secure text eol=lf
+install/bundle/secure text eol=lf

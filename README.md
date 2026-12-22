@@ -12,19 +12,35 @@ encrypted with AES-256-GCM into a `secure` subfolder and the originals are remov
 
 ## Install
 
-Get `FileSecure4.zip` ([build it](#build) into `dist/`) and unpack it. You need `java` (8 or later) on your PATH.
+Download from the [latest release](https://github.com/srjn45/FileSecure/releases/latest). The bundles include their
+own Java runtime, so nothing else needs to be installed:
+
+| Your computer | Download |
+|---|---|
+| Linux (Intel/AMD) | `FileSecure-<version>-linux-x64.tar.gz` |
+| Linux (ARM: Raspberry Pi 4/5, ARM servers) | `FileSecure-<version>-linux-arm64.tar.gz` |
+| Mac with Apple silicon (M1 and later) | `FileSecure-<version>-macos-arm64.tar.gz` |
+| Mac with Intel | `FileSecure-<version>-macos-x64.tar.gz` |
+| Windows | `FileSecure-<version>-windows-x64.zip` |
+| Anything with Java 8+ already installed | `FileSecure-<version>.zip` (much smaller) |
 
 **Linux and macOS**, as yourself, without `sudo`:
 
-    cd FileSecure4
-    sh install.sh
+    tar -xzf FileSecure-<version>-linux-x64.tar.gz
+    sh FileSecure-<version>-linux-x64/install.sh
 
-This installs `~/.local/bin/secure` and `~/.local/share/filesecure/secure.jar`. If `~/.local/bin` is not on your
-PATH, the script prints the line to add.
+This installs the program in `~/.local/share/filesecure` and the `secure` command in `~/.local/bin`. If
+`~/.local/bin` is not on your PATH, the script prints the line to add. Run the same steps with a newer bundle to
+upgrade. On a Mac, the install script also clears the "downloaded from the internet" flag, which would otherwise
+make macOS refuse to run the bundled Java (the bundles aren't signed by Apple).
 
-**Windows**: run `install.bat` (no administrator rights needed), then add `%LOCALAPPDATA%\FileSecure` to your PATH.
+**Windows**: unzip, run `install.bat` (no administrator rights needed), then add `%LOCALAPPDATA%\FileSecure` to your
+PATH.
 
-**Without installing**: run `java -jar /path/to/secure.jar` wherever this page says `secure`.
+**With your own Java**: from `FileSecure-<version>.zip`, run `sh install.sh` or `install.bat` the same way; it needs
+`java` (8 or later) on your PATH. Or skip installing and run `java -jar secure.jar` wherever this page says `secure`.
+
+Check what you have with `secure --version`, and downloads against the release's `SHA256SUMS`.
 
 **Upgrading from FileSecure 1-3?** The old install (`/opt/FileSecure`, or `C:\FileSecure`) is not removed. Take it
 off your PATH, so that `secure` runs the new version. The old Linux script ran Java with `sudo`, so your old lockers
@@ -148,6 +164,8 @@ encrypts the data and reads every file back to check it.
 You need a JDK, 9 or later (the result runs on Java 8):
 
     ./build.sh      # dist/secure.jar and dist/FileSecure4.zip
+    ./bundle.sh linux-x64   # dist/FileSecure-<version>-linux-x64.tar.gz: the jar plus a jlink runtime for this
+                            # computer (made only for the OS and CPU it runs on), smoke-tested before packing
     ./test.sh       # builds, then runs all tests; ./test.sh Cli runs the classes with Cli in their name
     ./bench.sh      # the benchmark above
 
@@ -173,8 +191,10 @@ To make a release, tag a commit on `master` with its version and push the tag:
     git push origin v4.1.0
 
 The [release workflow](.github/workflows/release.yml) then runs the tests, builds with the version taken from the tag,
-checks that `secure --version` says it, and publishes the release with `FileSecure-4.1.0.zip`, `secure-4.1.0.jar` and
-`SHA256SUMS`. The tag message (after its first line) goes first in the release notes, followed by the list of changes
+checks that `secure --version` says it, makes and smoke-tests a bundle with its own Java runtime on Linux (x64, ARM),
+macOS (Apple silicon, Intel) and Windows, and publishes the release with those bundles, `FileSecure-4.1.0.zip`,
+`secure-4.1.0.jar` and `SHA256SUMS`. To try it all without publishing, run the workflow by hand (Actions, Release,
+Run workflow): the files are kept as that run's artifacts. The tag message (after its first line) goes first in the release notes, followed by the list of changes
 since the previous release. A tag with a suffix, such as `v4.1.0-rc.1`, makes a pre-release. If the tests fail, nothing
 is published: fix it, then delete the tag (`git push --delete origin v4.1.0`) and tag again.
 

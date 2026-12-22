@@ -1,0 +1,13 @@
+#!/bin/sh
+# FileSecure launcher for the self-contained bundle: runs the Java runtime that ships next to it,
+# so no Java needs to be installed. Works through a symlink (such as ~/.local/bin/secure).
+self="$0"
+while [ -L "$self" ]; do
+    link="$(readlink "$self")"
+    case "$link" in
+        /*) self="$link" ;;
+        *) self="$(dirname "$self")/$link" ;;
+    esac
+done
+dir="$(cd "$(dirname "$self")" && pwd)"
+exec "$dir/runtime/bin/java" -jar "$dir/secure.jar" "$@"
