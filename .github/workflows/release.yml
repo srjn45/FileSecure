@@ -178,3 +178,25 @@ jobs:
           else
             gh release create "$tag" upload/* "${args[@]}"
           fi
+
+  # Installs the published release the way users do (the one-line installer, from this tag), on a clean runner.
+  verify:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install with the one-line installer
+        run: sh install.sh --version "${{ needs.build.outputs.version }}"
+
+      - name: Check it runs, locks and unlocks
+        run: |
+          got="$(env PATH="$HOME/.local/bin:/usr/bin:/bin" JAVA_HOME= secure --version)"
+          test "$got" = "FileSecure ${{ needs.build.outputs.version }}" || { echo "::error::installed secure says '$got'"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/t/d" && cd "$RUNNER_TEMP/t" && echo hello > d/f.txt
+          printf 'Pw#1\nPw#1\n' | env PATH="$HOME/.local/bin:/usr/bin:/bin" secure lock --all
+          printf 'Pw#1\n' | env PATH="$HOME/.local/bin:/usr/bin:/bin" secure unlock --all
+          test "$(cat d/f.txt)" = hello
+
+      - name: Running it again is a no-op
+        run: sh install.sh --version "${{ needs.build.outputs.version }}" | grep -q "already installed"
