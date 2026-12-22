@@ -37,6 +37,20 @@ public class PrivateKeyFileSecure implements FileSecure {
 	}
 
 	@Override
+	public void encrypt(byte[] buf, int off, int len) {
+		for (int i = 0; i < len; i++) {
+			buf[off + i] += mask[i % mask.length];
+		}
+	}
+
+	@Override
+	public void decrypt(byte[] buf, int off, int len) {
+		for (int i = 0; i < len; i++) {
+			buf[off + i] -= mask[i % mask.length];
+		}
+	}
+
+	@Override
 	public byte[] decrypt(byte[] bytes) {
 		for (int i = 0; i < bytes.length; i++) {
 			bytes[i] -= mask[i % mask.length];

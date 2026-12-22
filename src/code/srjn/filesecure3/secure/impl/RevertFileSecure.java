@@ -17,6 +17,26 @@ public class RevertFileSecure implements FileSecure {
 		return bytes;
 	}
 
+	/** Reverses {@code len} bytes of {@code buf} starting at {@code off}, in place. */
+	public void secure(byte buf[], int off, int len) {
+		int l = off + len - 1;
+		for (int i = 0; i < len / 2; i++) {
+			byte tmp = buf[off + i];
+			buf[off + i] = buf[l - i];
+			buf[l - i] = tmp;
+		}
+	}
+
+	@Override
+	public void encrypt(byte[] buf, int off, int len) {
+		secure(buf, off, len);
+	}
+
+	@Override
+	public void decrypt(byte[] buf, int off, int len) {
+		secure(buf, off, len);
+	}
+
 	@Override
 	public byte[] encrypt(byte[] bytes) {
 		return secure(bytes);

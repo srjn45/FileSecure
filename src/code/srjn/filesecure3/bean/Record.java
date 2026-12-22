@@ -9,6 +9,10 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -90,13 +94,31 @@ public class Record implements Serializable {
 		return new ArrayList<Record>();
 	}
 
+	/**
+	 * Writes the records to {@code records.ser.part}, syncs it to disk and renames it over
+	 * {@code records.ser}, so a crash during the write never loses the existing list.
+	 */
 	public static void writeRecords(List<Record> records) throws IOException {
 		int id = 0;
 		for (Record r : records) {
 			r.setId(++id);
 		}
-		ObjectOutputStream out = new ObjectOutputStream(new BufferedOutputStream(new FileOutputStream(RECORD_FILE)));
-		out.writeObject(records);
-		out.close();
+		File part = new File(RECORD_FILE + ".part");
+		FileOutputStream fos = new FileOutputStream(part);
+		try {
+			ObjectOutputStream out = new ObjectOutputStream(new BufferedOutputStream(fos));
+			out.writeObject(records);
+			out.flush();
+			fos.getFD().sync();
+			out.close();
+		} finally {
+			fos.close();
+		}
+		try {
+			Files.move(part.toPath(), Paths.get(RECORD_FILE), StandardCopyOption.ATOMIC_MOVE,
+					StandardCopyOption.REPLACE_EXISTING);
+		} catch (AtomicMoveNotSupportedException e) {
+			Files.move(part.toPath(), Paths.get(RECORD_FILE), StandardCopyOption.REPLACE_EXISTING);
+		}
 	}
 }

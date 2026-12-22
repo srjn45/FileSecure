@@ -32,6 +32,9 @@ public class DirectoryHandler {
 		File folder = new File(path);
 		File[] listOfFiles = folder.listFiles();
 		List<File> files = new ArrayList<>();
+		if (listOfFiles == null) {
+			return files;
+		}
 
 		StringBuilder sb = new StringBuilder();
 		sb.append("^(.*\\.(?!(");
@@ -44,6 +47,10 @@ public class DirectoryHandler {
 
 		for (int i = 0; i < listOfFiles.length; i++) {
 			if (listOfFiles[i].isFile()) {
+				String name = listOfFiles[i].getName();
+				if (name.endsWith(".encrypt.part") || name.endsWith(".ser.part")) {
+					continue; // left over from an interrupted run; never secure it
+				}
 				Matcher matcher = pattern.matcher(listOfFiles[i].getName());
 				if (matcher.matches()) {
 					files.add(listOfFiles[i]);

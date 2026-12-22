@@ -1,71 +1,69 @@
 package code.srjn.filesecure3.menuaction;
 
-import code.srjn.filesecure3.bean.FileHandler;
 import code.srjn.filesecure3.bean.Record;
 import code.srjn.filesecure3.secure.FileSecure;
+import code.srjn.filesecure3.secure.impl.RevertFileSecure;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Iterator;
 import java.util.List;
-import java.util.stream.Collectors;
 
-import static code.srjn.filesecure3.Secure.KB;
 import static code.srjn.filesecure3.Secure.SECURE_DIR;
 
 public class DecryptFiles {
 
-    public void execute(List<Record> records, int id, char[] key, boolean deleteEncryptedFile) throws Exception {
-        List<Record> inRecords = records;
-        if (id != 0) {
-            inRecords = records.stream().filter(r -> r.getId() == id).collect(Collectors.toList());
-        }
-
-        Iterator<Record> itr = inRecords.iterator();
-        while (itr.hasNext()) {
-            Record record = itr.next();
-            if (Arrays.equals(record.getKey(), key)) {
-                decryptFile(SECURE_DIR + record.getEncryptedFileName(), record.getOriginalFileName(),
-                        record.getSecure(), key);
-
-                if (deleteEncryptedFile) {
-                    Files.delete(Paths.get(SECURE_DIR + record.getEncryptedFileName()));
-                    itr.remove();
-                    System.out.println("File Decrypted and Removed Secured File");
-                } else {
-                    System.out.println("File Decrypted");
-                }
-            } else {
-                System.out.println("Incorrect Key for " + record.getOriginalFileName());
+    /**
+     * Restores the record with the given id, or every record when id is 0. {@code records} is the full
+     * list from records.ser: only the restored records are removed from it (when
+     * {@code deleteEncryptedFile} is set), and it is written back once at the end.
+     *
+     * @return the number of files restored
+     */
+    public int execute(List<Record> records, int id, char[] key, boolean deleteEncryptedFile) throws Exception {
+        ChunkedTransform.checkKey(key);
+        List<Record> selected = new ArrayList<>();
+        for (Record r : records) {
+            if (id == 0 || r.getId() == id) {
+                selected.add(r);
             }
-            break;
         }
-        Record.writeRecords(inRecords);
-    }
-
-    private void decryptFile(String sourceFilePath, String targetFilePath, FileSecure fileSecure, char chunks[])
-            throws IOException {
-
-        FileHandler sourceFile = new FileHandler(sourceFilePath);
-        File path = new File(targetFilePath.substring(0, targetFilePath.lastIndexOf(File.separator)));
-        path.mkdirs();
-        FileHandler targetFile = new FileHandler(targetFilePath, true);
-
-        ByteBuffer byteBuffer;
-        int i = 0;
-        while ((byteBuffer = sourceFile.read(KB * (int) chunks[i++])) != null) {
-            byteBuffer.flip();
-            byte bytes[] = new byte[byteBuffer.remaining()];
-            byteBuffer.get(bytes);
-            targetFile.write(ByteBuffer.wrap(fileSecure.decrypt(bytes)));
-            i %= chunks.length;
+        if (selected.isEmpty()) {
+            System.out.println("No records selected");
+            return 0;
         }
 
-        sourceFile.close();
-        targetFile.close();
+        byte[] buffer = ChunkedTransform.newBuffer(key);
+        List<Record> restored = new ArrayList<>();
+        int count = 0;
+        for (Record record : selected) {
+            String original = ChunkedTransform.normalizePath(record.getOriginalFileName());
+            if (!Arrays.equals(record.getKey(), key)) {
+                System.out.println("Incorrect Key for " + original);
+                continue;
+            }
+            FileSecure secure = record.getSecure() != null ? record.getSecure() : new RevertFileSecure();
+            try {
+                ChunkedTransform.transform(Paths.get(SECURE_DIR + record.getEncryptedFileName()),
+                        Paths.get(original), key, secure, false, buffer);
+            } catch (Exception e) {
+                System.out.println("Could not restore " + original + ": " + e);
+                continue;
+            }
+            count++;
+            if (deleteEncryptedFile) {
+                Files.deleteIfExists(Paths.get(SECURE_DIR + record.getEncryptedFileName()));
+                restored.add(record);
+                System.out.println("File Decrypted and Removed Secured File: " + original);
+            } else {
+                System.out.println("File Decrypted: " + original);
+            }
+        }
+        if (!restored.isEmpty()) {
+            records.removeIf(r -> restored.stream().anyMatch(x -> x == r));
+            Record.writeRecords(records);
+        }
+        return count;
     }
 }
