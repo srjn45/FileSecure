@@ -52,8 +52,10 @@ Go to the folder and run `secure` for a menu, or give a command:
 
     secure lock --all                 # encrypt every file in this folder and its subfolders
     secure lock report.pdf photos     # or only some files and folders
-    secure list                       # what is in the locker
-    secure unlock photos/2024         # restore some files or folders
+    secure list                       # what is in the locker: files and folders at the top
+    secure list --path /photos        # look inside a folder
+    secure list --all                 # every file, in all folders
+    secure unlock --path /photos/2024 # restore a file, or a folder and everything below it
     secure unlock --all --keep        # restore everything, and keep the encrypted copies too
     secure passwd                     # change the password: quick, no file is rewritten
     secure migrate                    # convert a FileSecure 1-3 locker
@@ -64,6 +66,7 @@ The first `lock` in a folder asks for a new password, twice. Each folder has its
 |---|---|
 | `--jobs N` | Work on N files at once. The default is 1, best for USB sticks and hard disks; try 4 on an SSD. |
 | `--compress` | With `lock`: compress files before encrypting. Skips types that are already compressed (jpg, mp4, zip, pdf...) and files that don't shrink by at least 10%. |
+| `--path P` | With `list` and `unlock`: a file or folder in the locker. `/` is the top of the locker, and the leading `/` is optional. Repeat it for several, or just name them: `secure unlock photos/2024 a.txt`. Whole names only: `/photo` doesn't match `photos`. |
 | `--dry-run` | Show what would be done and change nothing. |
 | `--keep` | With `unlock`: keep the encrypted copies. |
 

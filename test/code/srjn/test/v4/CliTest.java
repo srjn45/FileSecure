@@ -163,14 +163,18 @@ public class CliTest {
         assertEquals("version", Options.parse("version").command, "version command");
         assertEquals(Arrays.asList("--weird"), Options.parse("lock", "--", "--weird").paths, "-- ends options");
         assertEquals(1, Options.parse("list").jobs, "default jobs");
+        assertEquals(Arrays.asList("/a b", "c"), Options.parse("unlock", "--path", "/a b", "--path=c").paths, "--path");
+        assertTrue(Options.parse("list", "--all", "--path", "/a").all, "list --all below a path");
     }
 
     public void testOptionsRejectBadInput() {
         String[][] bad = { { "frobnicate" }, { "lock" }, { "unlock" }, { "lock", "--all", "x" },
-                { "lock", "--keep", "--all" }, { "unlock", "--all", "--compress" }, { "list", "--all" },
+                { "lock", "--keep", "--all" }, { "unlock", "--all", "--compress" }, { "passwd", "--all" },
                 { "lock", "--all", "--jobs" }, { "lock", "--all", "--jobs", "0" }, { "lock", "--all", "--jobs", "x" },
                 { "lock", "--all", "--jobs", "65" }, { "lock", "--all", "--nope" }, { "passwd", "x" },
-                { "lock", "--all=1" }, { "a.txt" } };
+                { "lock", "--all=1" }, { "a.txt" }, { "list", "--path" }, { "unlock", "--path=" },
+                { "unlock", "--path", "" }, { "unlock", "--all", "--path", "/a" }, { "lock", "--path", "/a" },
+                { "migrate", "--path", "/a" }, { "--path", "/a" } };
         for (String[] args : bad) {
             CliException e = assertThrows(CliException.class, () -> Options.parse(args), Arrays.toString(args));
             assertEquals(CliException.USAGE, e.exitCode(), "usage exit code for " + Arrays.toString(args));
@@ -215,7 +219,7 @@ public class CliTest {
                 assertFalse(content.contains("hello") || content.contains("app.log"), "plaintext in " + p);
             }
 
-            Run list = run(dir, answers("pw"), "list");
+            Run list = run(dir, answers("pw"), "list", "--all");
             assertEquals(0, list.code, list.toString());
             for (String k : files.keySet()) {
                 assertTrue(list.output.contains(k), "listed: " + k + "\n" + list);
@@ -291,6 +295,52 @@ public class CliTest {
             assertArrayEquals(files.get("docs/deep/er/big.bin"), Files.readAllBytes(dir.resolve("docs/deep/er/big.bin")),
                     "big file");
             assertEquals(2, countFs4(dir), "the rest stays locked");
+        });
+    }
+
+    public void testListShowsOneLevel() throws Exception {
+        inTemp(dir -> {
+            fixture(dir);
+            write(dir, "docs2/x.txt", new byte[] { 1 });
+            assertEquals(0, run(dir, answers("pw", "pw"), "lock", "--all").code, "lock");
+            for (String[] args : new String[][] { { "list" }, { "list", "--path", "/" } }) {
+                Run top = run(dir, answers("pw"), args);
+                assertEquals(0, top.code, top.toString());
+                assertTrue(top.output.matches("(?s).* 2 files +docs/\\R.* 1 file +docs2/\\R.* 1 file +logs/\\R.*  a\\.txt\\R.*"),
+                        top.toString());
+                assertFalse(top.output.contains("big.bin") || top.output.contains("app.log"), top.toString());
+                assertTrue(top.output.contains("6 files, "), "total counts everything below\n" + top);
+            }
+            for (String p : new String[] { "/docs", "docs/", dir.resolve("docs").toString() }) {
+                Run docs = run(dir, answers("pw"), "list", "--path", p);
+                assertEquals(0, docs.code, docs.toString());
+                assertTrue(docs.output.matches("(?s).* 1 file +docs/deep/\\R.*docs/Ünïcødé ✓ name\\.txt\\R.*2 files, .*"),
+                        docs.toString());
+                assertFalse(docs.output.contains("docs2") || docs.output.contains("big.bin"), docs.toString());
+            }
+            Run all = run(dir, answers("pw"), "list", "--all", "--path", "/docs");
+            assertTrue(all.output.contains("docs/deep/er/big.bin") && !all.output.contains("a.txt"), all.toString());
+            Run file = run(dir, answers("pw"), "list", "--path", "/logs/app.log");
+            assertTrue(file.output.contains("  logs/app.log") && file.output.contains("1 file, "), file.toString());
+            Run none = run(dir, answers("pw"), "list", "--path", "/doc");
+            assertEquals(1, none.code, "part of a name matches nothing\n" + none);
+            assertTrue(none.output.contains("Not in the locker: /doc"), none.toString());
+            assertEquals(2, run(dir, answers("pw"), "list", "--path", "/../x").code, "outside the locker");
+        });
+    }
+
+    public void testUnlockPath() throws Exception {
+        inTemp(dir -> {
+            fixture(dir);
+            write(dir, "docs2/x.txt", new byte[] { 1 });
+            assertEquals(0, run(dir, answers("pw", "pw"), "lock", "--all").code, "lock");
+            assertEquals(1, run(dir, answers("pw"), "unlock", "--path", "/doc").code, "part of a name");
+            assertEquals(0, plainFiles(dir).size(), "nothing restored");
+            Run r = run(dir, answers("pw"), "unlock", "--path", "/docs", "--path", "/a.txt");
+            assertEquals(0, r.code, r.toString());
+            assertEquals(new java.util.TreeSet<>(Arrays.asList("a.txt", "docs/deep/er/big.bin", "docs/Ünïcødé ✓ name.txt")),
+                    plainFiles(dir).keySet(), "the folder with its subfolders, and the file");
+            assertEquals(3, countFs4(dir), "the rest stays locked");
         });
     }
 
@@ -452,7 +502,7 @@ public class CliTest {
                 total += Files.size(dir.resolve("secure").resolve(n));
             }
             assertTrue(total < (1 << 20) + 200_000, "compression saved space: " + total);
-            Run list = run(dir, answers("pw"), "list");
+            Run list = run(dir, answers("pw"), "list", "--path", "/logs");
             assertTrue(list.output.matches("(?s).* z  logs/app\\.log.*"), list.toString());
             assertEquals(0, run(dir, answers("pw"), "unlock", "--all").code, "unlock");
             assertSameFiles(files, plainFiles(dir));
@@ -585,7 +635,7 @@ public class CliTest {
             List<String> script = answers(
                     "abc", // invalid: menu again
                     "1", "99", "0", "pw", "pw", // lock all (after one bad pick)
-                    "4", "pw", // list
+                    "4", "pw", "/docs", "/nope", "", // list the top, a folder, a wrong name, back
                     "2", "pw", "1", // unlock the first (a.txt), keep the copy
                     "3", "pw", "0", // unlock all
                     "6");
@@ -598,9 +648,24 @@ public class CliTest {
             assertTrue(out.contains("Please type numbers from 1 to 5"), out);
             assertTrue(out.contains("Locked 5 files"), out);
             assertTrue(out.contains("5 files, "), out);
+            assertTrue(out.contains("docs/deep/\n"), out);
+            assertTrue(out.contains("Not in the locker: /nope"), out);
             assertTrue(out.contains("(it was already there)"), out);
             assertSameFiles(files, plainFiles(dir));
             assertEquals(Collections.singletonList("locker.fs4"), lockerNames(dir), "locker emptied");
+        });
+    }
+
+    public void testMenuUnlocksAFolder() throws Exception {
+        inTemp(dir -> {
+            fixture(dir);
+            assertEquals(0, run(dir, answers("pw", "pw"), "lock", "--all").code, "lock");
+            ScriptedTerminal t = new ScriptedTerminal("3", "pw", "/doc", "/docs/deep", "6");
+            assertEquals(0, new Cli(dir, t).kdfIterations(FAST).run(), t.output());
+            assertEquals(0, t.unanswered(), t.output());
+            assertTrue(t.output().contains("No file or folder in the list is called /doc."), t.output());
+            assertEquals(Collections.singleton("docs/deep/er/big.bin"), plainFiles(dir).keySet(), "only that folder");
+            assertEquals(4, countFs4(dir), "the rest stays locked");
         });
     }
 

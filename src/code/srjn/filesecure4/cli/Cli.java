@@ -71,7 +71,7 @@ public final class Cli {
             case "unlock":
                 return unlock(ops, o.all ? Collections.<String>emptyList() : o.paths, o.keep, o.dryRun);
             case "list":
-                return list(ops, o.paths);
+                return list(ops, o.paths, o.all);
             case "passwd":
                 ws.changePassword(o.dryRun);
                 return 0;
@@ -154,13 +154,20 @@ public final class Cli {
         }
     }
 
-    private int list(Operations ops, List<String> selectors) throws IOException, CliException {
+    /** Lists one level of each selected folder (the top without selectors), or with {@code all} everything below. */
+    private int list(Operations ops, List<String> selectors, boolean all) throws IOException, CliException {
         ws.requireV4();
         MasterKey master = ws.unlock();
         try {
             Workspace.Scan scan = ws.scan(master);
             List<String> unmatched = new ArrayList<>();
-            ops.list(ws.select(scan, selectors, unmatched));
+            if (all) {
+                ops.list(ws.select(scan, selectors, unmatched));
+            } else {
+                for (String s : selectors.isEmpty() ? Collections.singletonList("") : selectors) {
+                    listFolder(ops, scan, s, unmatched);
+                }
+            }
             noteUnmigrated();
             for (String u : unmatched) {
                 out.println("Not in the locker: " + u);
@@ -168,6 +175,15 @@ public final class Cli {
             return unmatched.isEmpty() && scan.damaged.isEmpty() ? 0 : 1;
         } finally {
             master.destroy();
+        }
+    }
+
+    private void listFolder(Operations ops, Workspace.Scan scan, String selector, List<String> unmatched)
+            throws CliException {
+        String folder = ws.relativeArg(selector);
+        List<Entry> below = ws.select(scan, Collections.singletonList(selector), unmatched);
+        if (!below.isEmpty() || folder.isEmpty()) {
+            ops.listFolder(folder, below);
         }
     }
 
@@ -203,7 +219,7 @@ public final class Cli {
                         menuUnlock(ops, line.trim().equals("2"));
                         break;
                     case "4":
-                        list(ops, Collections.<String>emptyList());
+                        menuList(ops);
                         break;
                     case "5":
                         ws.changePassword(false);
@@ -246,7 +262,7 @@ public final class Cli {
         for (int i = 0; i < names.size(); i++) {
             out.println((i + 1) + ". " + names.get(i));
         }
-        List<Integer> picked = pick(names.size());
+        List<Integer> picked = pick(names);
         if (picked == null) {
             return;
         }
@@ -257,15 +273,46 @@ public final class Cli {
         ops.lock(chosen, o.compress, false);
     }
 
+    /** Shows the top of the locker, then any folder asked for, until an empty answer. */
+    private void menuList(Operations ops) throws IOException, CliException {
+        ws.requireV4();
+        MasterKey master = ws.unlock();
+        Workspace.Scan scan;
+        try {
+            scan = ws.scan(master);
+        } finally {
+            master.destroy();
+        }
+        noteUnmigrated();
+        String folder = "/";
+        while (folder != null && !folder.trim().isEmpty()) {
+            List<String> unmatched = new ArrayList<>();
+            try {
+                listFolder(ops, scan, folder.trim(), unmatched);
+            } catch (CliException e) {
+                out.println(e.getMessage());
+            }
+            for (String u : unmatched) {
+                out.println("Not in the locker: " + u);
+            }
+            if (scan.entries.isEmpty()) {
+                return;
+            }
+            folder = term.readLine("Folder to list (e.g. /photos/2024, / for the top), Enter to go back: ");
+        }
+    }
+
     private void menuUnlock(Operations ops, boolean keep) throws IOException, CliException {
         Workspace.State state = ws.state();
         if (state == Workspace.State.LEGACY) {
             LegacyReader legacy = ws.legacy(state);
             List<LegacyRecord> records = legacy.listRecords();
-            for (int i = 0; i < records.size(); i++) {
-                out.println((i + 1) + ". " + records.get(i).path());
+            List<String> names = new ArrayList<>();
+            for (LegacyRecord r : records) {
+                names.add(r.path());
+                out.println(names.size() + ". " + r.path());
             }
-            List<Integer> picked = pick(records.size());
+            List<Integer> picked = pick(names);
             if (picked != null) {
                 List<LegacyRecord> chosen = new ArrayList<>();
                 for (int i : picked) {
@@ -284,10 +331,12 @@ public final class Cli {
                 out.println("The locker is empty.");
                 return;
             }
-            for (int i = 0; i < scan.entries.size(); i++) {
-                out.println((i + 1) + ". " + scan.entries.get(i).path());
+            List<String> names = new ArrayList<>();
+            for (Entry e : scan.entries) {
+                names.add(e.path());
+                out.println(names.size() + ". " + e.path());
             }
-            List<Integer> picked = pick(scan.entries.size());
+            List<Integer> picked = pick(names);
             if (picked == null) {
                 return;
             }
@@ -302,14 +351,30 @@ public final class Cli {
     }
 
     /**
-     * Asks which of {@code n} listed items to use: numbers separated by spaces or commas, ranges like 3-7,
-     * 0 for all, or -1 (or nothing) to go back. Returns 0-based indexes, or null to go back.
+     * Asks which of the listed files to use: numbers separated by spaces or commas, ranges like 3-7, a file
+     * or folder as {@code /path}, 0 for all, or -1 (or nothing) to go back. Returns 0-based indexes, or null
+     * to go back.
      */
-    private List<Integer> pick(int n) throws IOException {
+    private List<Integer> pick(List<String> names) throws IOException, CliException {
+        int n = names.size();
         while (true) {
-            String line = term.readLine("Numbers (e.g. 1 3 5-7), 0 for all, -1 to go back: ");
+            String line = term.readLine("Numbers (e.g. 1 3 5-7) or a folder (e.g. /photos/2024), 0 for all, "
+                    + "-1 to go back: ");
             if (line == null) {
                 return null;
+            }
+            if (line.trim().startsWith("/")) {
+                List<Integer> indexes = new ArrayList<>();
+                for (int i = 0; i < n; i++) {
+                    indexes.add(i);
+                }
+                List<Integer> under = ws.select(indexes, names::get, Collections.singletonList(line.trim()),
+                        new ArrayList<>());
+                if (!under.isEmpty()) {
+                    return under;
+                }
+                out.println("No file or folder in the list is called " + line.trim() + ".");
+                continue;
             }
             List<Integer> picked = parsePick(line, n);
             if (picked == null) {

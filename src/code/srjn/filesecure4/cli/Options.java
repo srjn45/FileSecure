@@ -23,6 +23,7 @@ public final class Options {
     public static Options parse(String... args) throws CliException {
         Options o = new Options();
         boolean onlyPaths = false;
+        boolean pathOption = false;
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
             if (onlyPaths || !a.startsWith("-") || a.equals("-")) {
@@ -42,7 +43,7 @@ public final class Options {
                 value = a.substring(eq + 1);
                 a = a.substring(0, eq);
             }
-            if (value != null && !a.equals("--jobs")) {
+            if (value != null && !a.equals("--jobs") && !a.equals("--path")) {
                 throw new CliException(a + " takes no value", CliException.USAGE);
             }
             switch (a) {
@@ -63,6 +64,17 @@ public final class Options {
                     break;
                 case "--dry-run":
                     o.dryRun = true;
+                    break;
+                case "--path":
+                    if (value == null && i + 1 < args.length) {
+                        value = args[++i];
+                    }
+                    if (value == null || value.isEmpty()) { // empty would mean everything
+                        throw new CliException("--path needs a file or folder, such as /photos/2024",
+                                CliException.USAGE);
+                    }
+                    o.paths.add(value);
+                    pathOption = true;
                     break;
                 case "-j":
                 case "--jobs":
@@ -85,6 +97,9 @@ public final class Options {
                 default:
                     throw new CliException("Unknown option: " + a, CliException.USAGE);
             }
+        }
+        if (pathOption && !"list".equals(o.command) && !"unlock".equals(o.command)) {
+            throw new CliException("--path only goes with list or unlock", CliException.USAGE);
         }
         o.check();
         return o;
@@ -115,10 +130,10 @@ public final class Options {
         if (compress && !command.equals("lock")) {
             throw new CliException("--compress only goes with lock", CliException.USAGE);
         }
-        if (all && !(command.equals("lock") || command.equals("unlock"))) {
-            throw new CliException("--all only goes with lock or unlock", CliException.USAGE);
+        if (all && !(command.equals("lock") || command.equals("unlock") || command.equals("list"))) {
+            throw new CliException("--all only goes with lock, unlock or list", CliException.USAGE);
         }
-        if (all && !paths.isEmpty()) {
+        if (all && !paths.isEmpty() && !command.equals("list")) {
             throw new CliException("Give either paths or --all, not both", CliException.USAGE);
         }
         if ((command.equals("lock") || command.equals("unlock")) && !all && paths.isEmpty()) {
@@ -147,11 +162,14 @@ public final class Options {
                 "  secure lock   (paths... | --all)         encrypt files under the current folder",
                 "  secure unlock (paths... | --all) [--keep] restore files; --keep keeps the encrypted copies",
                 "                                           (also opens lockers made by FileSecure 1, 2 and 3)",
-                "  secure list   [paths...]                 list the protected files (needs the password)",
+                "  secure list   [paths...] [--all]         list one folder of the locker: its files and subfolders",
+                "                                           (--all: every file below it too)",
                 "  secure passwd                            change the password (rewrites secure/locker.fs4 only)",
                 "  secure migrate                           convert a FileSecure 1-3 locker to FileSecure 4",
                 "",
                 "Options:",
+                "  --path P     with list and unlock: a file, or a folder with all it holds; /photos is",
+                "               the folder photos of the locker (same as giving P without --path)",
                 "  --jobs N     process N files at once (default 1; 4 suits SSDs, 1 suits USB sticks and disks)",
                 "  --compress   deflate before encrypting (skipped for already-compressed files)",
                 "  --dry-run    show what would be done, change nothing",

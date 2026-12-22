@@ -437,12 +437,49 @@ public final class Operations {
 
     /** Prints the entries: size, modification time, a 'z' for compressed, path. */
     public void list(List<Entry> entries) {
+        printFiles(entries);
+        printTotal(entries);
+    }
+
+    /**
+     * Prints one level of the locker: the subfolders of {@code folder} ("" for the top), each with the size
+     * and number of all files below it, then its own files. {@code entries} are all those at or below it.
+     */
+    public void listFolder(String folder, List<Entry> entries) {
+        int start = folder.isEmpty() ? 0 : folder.length() + 1;
+        Map<String, long[]> folders = new java.util.TreeMap<>(); // path: files, bytes
+        List<Entry> files = new ArrayList<>();
+        for (Entry e : entries) {
+            int slash = e.path().indexOf('/', start);
+            if (slash < 0) {
+                files.add(e);
+            } else {
+                long[] sum = folders.computeIfAbsent(e.path().substring(0, slash), k -> new long[2]);
+                sum[0]++;
+                sum[1] += e.meta.size();
+            }
+        }
+        for (Map.Entry<String, long[]> d : folders.entrySet()) {
+            long n = d.getValue()[0];
+            out.println(String.format("%10s  %-16s    %s/", Progress.size(d.getValue()[1]),
+                    n + " file" + (n == 1 ? "" : "s"), d.getKey()));
+        }
+        printFiles(files);
+        printTotal(entries);
+    }
+
+    private void printFiles(List<Entry> entries) {
         SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm");
+        for (Entry e : entries) {
+            out.println(String.format("%10s  %s %s  %s", Progress.size(e.meta.size()),
+                    f.format(new Date(e.meta.mtimeMillis())), e.meta.compressed() ? "z" : " ", e.path()));
+        }
+    }
+
+    private void printTotal(List<Entry> entries) {
         long total = 0;
         for (Entry e : entries) {
             total += e.meta.size();
-            out.println(String.format("%10s  %s %s  %s", Progress.size(e.meta.size()),
-                    f.format(new Date(e.meta.mtimeMillis())), e.meta.compressed() ? "z" : " ", e.path()));
         }
         out.println(entries.size() + " file" + (entries.size() == 1 ? "" : "s") + ", " + Progress.size(total) + ".");
     }

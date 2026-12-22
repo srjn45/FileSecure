@@ -1,5 +1,6 @@
 package code.srjn.filesecure4.cli;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.DirectoryStream;
@@ -400,9 +401,19 @@ public final class Workspace {
         return out;
     }
 
-    /** A path from the command line as a '/'-separated path relative to the root ("" for the root). */
+    /**
+     * A path from the command line as a '/'-separated path relative to the root ("" for the root). A leading
+     * slash means the root, as in {@code /photos}, unless it is a full path to something under the root.
+     */
     String relativeArg(String arg) throws CliException {
         Path p = root.resolve(arg).normalize();
+        if (!p.startsWith(root) && (arg.startsWith("/") || arg.startsWith(File.separator))) {
+            int i = 0;
+            while (i < arg.length() && (arg.charAt(i) == '/' || arg.charAt(i) == File.separatorChar)) {
+                i++;
+            }
+            p = root.resolve(arg.substring(i)).normalize();
+        }
         if (!p.startsWith(root)) {
             throw new CliException("Not inside " + root + ": " + arg, CliException.USAGE);
         }

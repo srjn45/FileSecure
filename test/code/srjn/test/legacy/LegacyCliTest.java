@@ -382,6 +382,19 @@ public class LegacyCliTest {
         });
     }
 
+    public void testUnlockAFolder() throws Exception {
+        inTemp((tmp, dir) -> {
+            v2Locker(dir, "a.txt", "one", "sub/b.txt", "two", "sub/deep/c.txt", "three", "sub2/d.txt", "four");
+            run(0, dir, a(), "unlock", "--path", "/sub/deep");
+            assertEquals("three", read(dir.resolve("sub/deep/c.txt")), "c.txt restored");
+            assertTrue(Files.notExists(dir.resolve("sub/b.txt")), "b.txt stays locked");
+            run(0, dir, a("3", "/sub", "6")); // the menu
+            assertEquals("two", read(dir.resolve("sub/b.txt")), "b.txt restored");
+            assertTrue(Files.notExists(dir.resolve("a.txt")) && Files.notExists(dir.resolve("sub2/d.txt")),
+                    "the others stay locked");
+        });
+    }
+
     public void testMenu() throws Exception {
         inTemp((tmp, dir) -> {
             v2Locker(dir, "a.txt", "one", "b.txt", "two");
