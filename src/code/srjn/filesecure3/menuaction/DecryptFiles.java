@@ -4,7 +4,9 @@ import code.srjn.filesecure3.bean.Record;
 import code.srjn.filesecure3.secure.FileSecure;
 import code.srjn.filesecure3.secure.impl.RevertFileSecure;
 
+import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,6 +38,8 @@ public class DecryptFiles {
 
         byte[] buffer = ChunkedTransform.newBuffer(key);
         List<Record> restored = new ArrayList<>();
+        List<Record> toRemove = new ArrayList<>();
+        List<Path> toSync = new ArrayList<>();
         int count = 0;
         for (Record record : selected) {
             String original = ChunkedTransform.normalizePath(record.getOriginalFileName());
@@ -45,25 +49,47 @@ public class DecryptFiles {
             }
             FileSecure secure = record.getSecure() != null ? record.getSecure() : new RevertFileSecure();
             try {
+                // the restored file is flushed (with others, at once) before its encrypted copy is removed;
+                // when the copy is kept, a crash can't lose anything, so no flush is needed
                 ChunkedTransform.transform(Paths.get(SECURE_DIR + record.getEncryptedFileName()),
-                        Paths.get(original), key, secure, false, buffer);
+                        Paths.get(original), key, secure, false, buffer, false);
             } catch (Exception e) {
                 System.out.println("Could not restore " + original + ": " + e);
                 continue;
             }
             count++;
             if (deleteEncryptedFile) {
-                Files.deleteIfExists(Paths.get(SECURE_DIR + record.getEncryptedFileName()));
-                restored.add(record);
-                System.out.println("File Decrypted and Removed Secured File: " + original);
+                toRemove.add(record);
+                toSync.add(Paths.get(original));
+                if (toRemove.size() >= EncryptFiles.FLUSH_EVERY) {
+                    removeEncrypted(toRemove, toSync, restored);
+                }
             } else {
                 System.out.println("File Decrypted: " + original);
             }
         }
+        removeEncrypted(toRemove, toSync, restored);
         if (!restored.isEmpty()) {
             records.removeIf(r -> restored.stream().anyMatch(x -> x == r));
             Record.writeRecords(records);
         }
         return count;
+    }
+
+    /** Flushes the restored files to disk, many at once, and only then removes their encrypted copies. */
+    private static void removeEncrypted(List<Record> toRemove, List<Path> toSync, List<Record> restored)
+            throws IOException {
+        if (toRemove.isEmpty()) {
+            return;
+        }
+        ChunkedTransform.syncAll(toSync);
+        for (Record record : toRemove) {
+            Files.deleteIfExists(Paths.get(SECURE_DIR + record.getEncryptedFileName()));
+            restored.add(record);
+            System.out.println("File Decrypted and Removed Secured File: "
+                    + ChunkedTransform.normalizePath(record.getOriginalFileName()));
+        }
+        toRemove.clear();
+        toSync.clear();
     }
 }

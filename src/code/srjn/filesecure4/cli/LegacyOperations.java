@@ -254,24 +254,31 @@ final class LegacyOperations {
         int failed;
         try {
             askKeys(present);
-            failed = ops.forEach(byPath(chosen), progress, (item, w) -> {
+            Batch batch = new Batch(progress);
+            failed = ops.forEach(byPath(chosen), progress, batch, (item, w) -> {
                 Path target = ws.legacyTarget(item.getKey());
                 // a path locked twice: the last one is the newest, and the one the old releases left in place
                 List<LegacyRecord> records = new ArrayList<>(item.getValue());
                 Collections.reverse(records);
+                boolean first = true;
                 for (LegacyRecord r : records) {
+                    if (!first) {
+                        batch.flush(); // the next copy of this path must see the one restored before it
+                    }
+                    first = false;
                     if (isPresent(reader, r)) {
-                        ops.restoreOne(new Item(r), target, keep, progress, w);
+                        // taken off records.ser only once its encrypted file is gone
+                        ops.restoreOne(new Item(r), target, keep, progress, w, batch, () -> gone.add(r));
                     } else if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
                             && Files.isDirectory(ws.secureDir)) {
                         // an earlier unlock was cut off after restoring it, before records.ser was updated
                         progress.fileDone();
                         progress.say("Unlocked    " + r.path() + " (it was already restored)");
+                        if (!keep) {
+                            gone.add(r);
+                        }
                     } else {
                         throw new IOException("its encrypted file secure/" + r.encryptedName() + " is missing");
-                    }
-                    if (!keep) {
-                        gone.add(r);
                     }
                 }
             }, Map.Entry::getKey);
@@ -342,11 +349,12 @@ final class LegacyOperations {
             MasterKey m = master;
             progress = new Progress(ws.term, present.size(), total);
             Progress p = progress;
-            failed = ops.forEach(byPath(all), progress, (item, w) -> {
+            Batch batch = new Batch(progress);
+            failed = ops.forEach(byPath(all), progress, batch, (item, w) -> {
                 List<Entry> existing = index.getOrDefault(item.getKey(), Collections.emptyList());
                 for (LegacyRecord r : item.getValue()) {
                     if (isPresent(reader, r)) {
-                        migrateOne(m, new Item(r), existing, p, w);
+                        migrateOne(m, new Item(r), existing, p, w, batch);
                     } else if (existing.isEmpty()
                             && !Files.exists(ws.legacyTarget(r.path()), LinkOption.NOFOLLOW_LINKS)) {
                         lost.add(r.path());
@@ -370,8 +378,8 @@ final class LegacyOperations {
         return lost.isEmpty() ? 0 : 1;
     }
 
-    private void migrateOne(MasterKey master, Item item, List<Entry> existing, Progress progress, Operations.Worker w)
-            throws IOException {
+    private void migrateOne(MasterKey master, Item item, List<Entry> existing, Progress progress, Operations.Worker w,
+            Batch batch) throws IOException {
         String rel = item.path();
         try {
             ws.target(rel);
@@ -399,10 +407,12 @@ final class LegacyOperations {
             }
         }
         // the old releases could lock two files under one path; both are kept, unlock restores the newest first
-        ops.store(master, rel, item.size, item.mtime, item::open, false, item::checkUnchanged, progress, w);
-        item.remove();
-        progress.fileDone();
-        progress.say("Migrated    " + rel);
+        ops.store(master, rel, item.size, item.mtime, item::open, false, item::checkUnchanged, progress, w, batch,
+                written -> {
+                    item.remove();
+                    progress.fileDone();
+                    progress.say("Migrated    " + rel);
+                });
     }
 
     /** Renames records.ser to records.ser.migrated (or .migrated.2, ... if an earlier one is there). */

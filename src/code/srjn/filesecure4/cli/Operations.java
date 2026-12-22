@@ -30,9 +30,10 @@ import code.srjn.filesecure4.core.Fs4Codec;
 import code.srjn.filesecure4.core.MasterKey;
 
 /**
- * lock, unlock and list. Every file goes the same safe way: write {@code .part}, fsync, rename, verify by
- * reading it back, and only then delete the original (or, on unlock, the encrypted copy). A crash at any
- * point leaves at least one complete copy; the .part files it leaves are removed on the next run.
+ * lock, unlock and list. Every file goes the same safe way: write {@code .part}, verify it by reading it
+ * back, then (in a {@link Batch} with other files) fsync, rename, and only then delete the original (or, on
+ * unlock, the encrypted copy). A crash at any point leaves at least one complete copy; the .part files it
+ * leaves are removed on the next run.
  */
 public final class Operations {
 
@@ -86,9 +87,12 @@ public final class Operations {
         void remove() throws IOException;
     }
 
-    /** Runs {@code task} on every item with {@code jobs} workers; returns how many failed (each is reported). */
-    <T> int forEach(List<T> items, Progress progress, Task<T> task, java.util.function.Function<T, String> name)
-            throws IOException {
+    /**
+     * Runs {@code task} on every item with {@code jobs} workers, then flushes {@code batch}; returns how many
+     * failed, in the tasks or in the batch (each is reported).
+     */
+    <T> int forEach(List<T> items, Progress progress, Batch batch, Task<T> task,
+            java.util.function.Function<T, String> name) throws IOException {
         AtomicInteger failed = new AtomicInteger();
         ThreadLocal<Worker> workers = ThreadLocal.withInitial(Worker::new);
         List<Runnable> runs = new ArrayList<>();
@@ -138,9 +142,11 @@ public final class Operations {
                 }
             }
         } finally {
+            // what was written and checked is kept, even if a worker stopped the run
+            batch.flush();
             progress.stop();
         }
-        return failed.get();
+        return failed.get() + batch.failed();
     }
 
     void summary(String verb, Progress p, int failed) {
@@ -180,10 +186,11 @@ public final class Operations {
         try {
             Map<String, List<Entry>> index = ws.scan(master).byPath();
             Progress progress = new Progress(ws.term, sources.size(), total);
+            Batch batch = new Batch(progress);
             List<Map.Entry<String, Path>> items = new ArrayList<>(sources.entrySet());
-            int failed = forEach(items, progress,
+            int failed = forEach(items, progress, batch,
                     (item, w) -> lockOne(master, item.getKey(), item.getValue(), index.get(item.getKey()), compress,
-                            progress, w),
+                            progress, w, batch),
                     Map.Entry::getKey);
             summary("Locked", progress, failed);
             return failed > 0 ? 1 : 0;
@@ -193,7 +200,7 @@ public final class Operations {
     }
 
     private void lockOne(MasterKey master, String rel, Path src, List<Entry> existing, boolean compress,
-            Progress progress, Worker w)
+            Progress progress, Worker w, Batch batch)
             throws IOException {
         BasicFileAttributes before = Files.readAttributes(src, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!before.isRegularFile()) {
@@ -215,55 +222,64 @@ public final class Operations {
             throw new IOException("a different file by this name is already in the locker; unlock that first");
         }
 
-        FileMetadata written = store(master, rel, before.size(), before.lastModifiedTime().toMillis(),
+        store(master, rel, before.size(), before.lastModifiedTime().toMillis(),
                 () -> Files.newInputStream(src), compress, () -> {
                     BasicFileAttributes after = Files.readAttributes(src, BasicFileAttributes.class,
                             LinkOption.NOFOLLOW_LINKS);
                     if (after.size() != before.size() || !after.lastModifiedTime().equals(before.lastModifiedTime())) {
                         throw new IOException("it changed while it was being locked; left as it was");
                     }
-                }, progress, w);
-        Files.delete(src);
-        progress.fileDone();
-        progress.say("Locked      " + rel + (written.compressed() ? " (compressed)" : ""));
+                }, progress, w, batch, written -> {
+                    Files.delete(src);
+                    progress.fileDone();
+                    progress.say("Locked      " + rel + (written.compressed() ? " (compressed)" : ""));
+                });
+    }
+
+    /** What to do once a stored file is safely in the locker. */
+    interface Stored {
+        void run(FileMetadata written) throws IOException;
     }
 
     /**
-     * Encrypts {@code source} into a new file in the locker: .part, fsync, rename, then read back and
-     * compared. When this returns, the encrypted copy is safely on disk; on failure nothing is left behind.
+     * Encrypts {@code source} into a new {@code .part} file in the locker, reads it back and compares, then
+     * hands it to {@code batch}. Once the batch has made it durable under its real name, {@code unchanged}
+     * is checked again and {@code done} runs (it deletes what was stored). If the source changed meanwhile,
+     * the encrypted copy is removed instead and the source kept. On failure nothing is left behind.
      */
-    FileMetadata store(MasterKey master, String rel, long size, long mtimeMillis, Source source, boolean compress,
-            Check unchanged, Progress progress, Worker w) throws IOException {
+    void store(MasterKey master, String rel, long size, long mtimeMillis, Source source, boolean compress,
+            Check unchanged, Progress progress, Worker w, Batch batch, Stored done) throws IOException {
         byte[] id = Fs4Codec.newFileId();
         Path fin = ws.secureDir.resolve(Fs4Codec.fileName(id));
         Path part = fin.resolveSibling(SafeIo.name(fin) + SafeIo.PART);
         FileMetadata meta = new FileMetadata(rel, size, mtimeMillis, false);
         CRC32 crc = new CRC32();
         FileMetadata written;
-        boolean renamed = false;
         try {
             try (InputStream in = new CheckedInputStream(new SafeIo.CountingInput(source.open(), progress), crc);
                     FileChannel ch = FileChannel.open(part, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                 OutputStream o = Channels.newOutputStream(ch);
                 written = w.codec.encrypt(master, id, meta, in, compress, o);
-                ch.force(true);
             }
-            unchanged.run();
-            SafeIo.moveNew(part, fin);
-            renamed = true;
-            SafeIo.fsyncDir(ws.secureDir);
-            long check = Workspace.contentCrc(w.codec, master, fin, written);
+            long check = Workspace.contentCrc(w.codec, master, part, written);
             if (check != crc.getValue()) {
                 throw new IOException("verification failed: the encrypted copy doesn't match; the original is kept");
             }
+            unchanged.run();
         } catch (IOException | RuntimeException e) {
             Files.deleteIfExists(part);
-            if (renamed) {
-                Files.deleteIfExists(fin);
-            }
             throw e;
         }
-        return written;
+        FileMetadata stored = written;
+        batch.add(rel, part, fin, size, () -> {
+            try {
+                unchanged.run();
+            } catch (IOException e) {
+                Files.deleteIfExists(fin);
+                throw e;
+            }
+            done.run(stored);
+        });
     }
 
     // ------------------------------------------------------------------ unlock
@@ -299,11 +315,17 @@ public final class Operations {
         }
         ws.cleanStaleParts();
         Progress progress = new Progress(ws.term, entries.size(), total);
+        Batch batch = new Batch(progress);
         List<Map.Entry<String, List<Entry>>> items = new ArrayList<>(byPath.entrySet());
-        int failed = forEach(items, progress, (item, w) -> {
+        int failed = forEach(items, progress, batch, (item, w) -> {
             Path target = ws.target(item.getKey());
+            boolean first = true;
             for (Entry e : item.getValue()) {
-                restoreOne(new LockedV4(master, e), target, keep, progress, w);
+                if (!first) {
+                    batch.flush(); // the next copy of this path must see the one restored before it
+                }
+                first = false;
+                restoreOne(new LockedV4(master, e), target, keep, progress, w, batch, null);
             }
         }, Map.Entry::getKey);
         summary("Unlocked", progress, failed);
@@ -356,15 +378,22 @@ public final class Operations {
         }
     }
 
-    /** Restores one file to {@code target}, checks it, and only then (without {@code keep}) removes the copy. */
-    void restoreOne(Locked e, Path target, boolean keep, Progress progress, Worker w)
-            throws IOException {
+    /**
+     * Restores one file next to {@code target} as a .part file and checks it, then hands it to
+     * {@code batch}. Once the batch has made it durable as {@code target}, the encrypted copy is removed
+     * (without {@code keep}) and {@code removed} runs, if given.
+     */
+    void restoreOne(Locked e, Path target, boolean keep, Progress progress, Worker w, Batch batch,
+            Batch.Commit removed) throws IOException {
         String rel = e.path();
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && Files.size(target) == e.size()
                     && SafeIo.crc(target, w.buf) == e.crc(w)) {
                 if (!keep) {
                     e.remove();
+                    if (removed != null) {
+                        removed.run();
+                    }
                 }
                 progress.addBytes(e.size());
                 progress.fileDone();
@@ -377,34 +406,31 @@ public final class Operations {
         Files.createDirectories(parent);
         Path part = target.resolveSibling(SafeIo.name(target) + SafeIo.RESTORE_PART);
         CRC32 crc = new CRC32();
-        boolean renamed = false;
         try {
             try (FileChannel ch = FileChannel.open(part, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
                     StandardOpenOption.TRUNCATE_EXISTING)) {
                 e.copyTo(new CheckedOutputStream(new SafeIo.CountingOutput(Channels.newOutputStream(ch), progress),
                         crc), w);
-                ch.force(true);
             }
             Files.setLastModifiedTime(part, FileTime.fromMillis(e.mtimeMillis()));
-            SafeIo.moveNew(part, target);
-            renamed = true;
-            SafeIo.fsyncDir(parent);
-            if (Files.size(target) != e.size() || SafeIo.crc(target, w.buf) != crc.getValue()) {
+            if (Files.size(part) != e.size() || SafeIo.crc(part, w.buf) != crc.getValue()) {
                 throw new IOException("verification failed: the restored file doesn't read back the same; "
                         + "the encrypted copy is kept");
             }
         } catch (IOException | RuntimeException ex) {
             Files.deleteIfExists(part);
-            if (renamed) {
-                Files.deleteIfExists(target);
-            }
             throw ex;
         }
-        if (!keep) {
-            e.remove();
-        }
-        progress.fileDone();
-        progress.say("Unlocked    " + rel);
+        batch.add(rel, part, target, e.size(), () -> {
+            if (!keep) {
+                e.remove();
+                if (removed != null) {
+                    removed.run();
+                }
+            }
+            progress.fileDone();
+            progress.say("Unlocked    " + rel);
+        });
     }
 
     // ------------------------------------------------------------------ list

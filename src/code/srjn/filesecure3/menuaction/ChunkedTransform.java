@@ -11,14 +11,24 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static code.srjn.filesecure3.Secure.KB;
 
 /**
  * The v3 scrambling, streamed: the file is cut into chunks of (key char x 1 KiB), cycling through the
  * key, and each chunk is passed through the {@link FileSecure}. The result is written to
- * {@code <target>.part}, synced to disk, and only then renamed to {@code <target>}, so a crash never
- * leaves a half-written file under the real name.
+ * {@code <target>.part} and then renamed to {@code <target>}. With {@code sync} it is flushed to disk
+ * before the rename; without it, the caller flushes many files at once with {@link #syncAll} before
+ * deleting anything the new files replace.
  */
 public final class ChunkedTransform {
 
@@ -59,6 +69,12 @@ public final class ChunkedTransform {
      */
     public static void transform(Path source, Path target, char[] key, FileSecure secure, boolean encrypt,
             byte[] buffer) throws IOException {
+        transform(source, target, key, secure, encrypt, buffer, true);
+    }
+
+    /** As {@link #transform(Path, Path, char[], FileSecure, boolean, byte[])}; {@code sync} false skips the fsync. */
+    public static void transform(Path source, Path target, char[] key, FileSecure secure, boolean encrypt,
+            byte[] buffer, boolean sync) throws IOException {
         checkKey(key);
         Path parent = target.toAbsolutePath().getParent();
         if (parent != null) {
@@ -91,7 +107,9 @@ public final class ChunkedTransform {
                     }
                     i = (i + 1) % key.length;
                 }
-                out.force(true);
+                if (sync) {
+                    out.force(true);
+                }
             }
             moveReplacing(part, target);
             done = true;
@@ -99,6 +117,77 @@ public final class ChunkedTransform {
             if (!done) {
                 Files.deleteIfExists(part);
             }
+        }
+    }
+
+    /** How many fsyncs run at once: a disk handles many outstanding flushes far better than one by one. */
+    private static final int SYNC_THREADS = 64;
+
+    /**
+     * Flushes the files, many at once, and then the folders holding them (so their renames are on disk
+     * too). Throws if any file could not be flushed.
+     */
+    public static void syncAll(Collection<Path> files) throws IOException {
+        if (files.isEmpty()) {
+            return;
+        }
+        Set<Path> dirs = new LinkedHashSet<>();
+        for (Path f : files) {
+            Path d = f.toAbsolutePath().getParent();
+            if (d != null) {
+                dirs.add(d);
+            }
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(SYNC_THREADS, files.size()), r -> {
+            Thread t = new Thread(r, "fsync");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            List<Future<?>> running = new ArrayList<>();
+            for (Path f : files) {
+                running.add(pool.submit(() -> {
+                    try (FileChannel ch = FileChannel.open(f, StandardOpenOption.WRITE)) {
+                        ch.force(true);
+                    }
+                    return null;
+                }));
+            }
+            waitAll(running, true);
+            running.clear();
+            for (Path d : dirs) {
+                running.add(pool.submit(() -> {
+                    try (FileChannel ch = FileChannel.open(d, StandardOpenOption.READ)) {
+                        ch.force(true);
+                    } catch (IOException | RuntimeException e) {
+                        // Windows can't open a folder as a file; NTFS journals the rename anyway
+                    }
+                    return null;
+                }));
+            }
+            waitAll(running, false);
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    private static void waitAll(List<Future<?>> running, boolean rethrow) throws IOException {
+        IOException first = null;
+        for (Future<?> f : running) {
+            try {
+                f.get();
+            } catch (ExecutionException e) {
+                if (first == null) {
+                    Throwable c = e.getCause();
+                    first = c instanceof IOException ? (IOException) c : new IOException(c.toString(), c);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("interrupted");
+            }
+        }
+        if (first != null && rethrow) {
+            throw first;
         }
     }
 

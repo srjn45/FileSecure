@@ -7,6 +7,7 @@ import code.srjn.filesecure3.secure.FileSecure;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
@@ -16,8 +17,11 @@ import static code.srjn.filesecure3.Secure.SECURE_DIR;
 
 public class EncryptFiles {
 
-    /** records.ser is written (and the secured originals deleted) at least this often. */
-    static final int FLUSH_EVERY = 100;
+    /**
+     * At least this often, the encrypted files are flushed to disk (many at once), records.ser is written,
+     * and only then are the secured originals deleted.
+     */
+    static final int FLUSH_EVERY = 256;
 
     private static long lastName;
 
@@ -46,33 +50,38 @@ public class EncryptFiles {
         byte[] buffer = ChunkedTransform.newBuffer(key);
         List<Record> records = Record.readRecords();
         List<String> toDelete = new ArrayList<>();
+        List<Path> toSync = new ArrayList<>();
 
         for (String inFile : inFiles) {
             String outFile = nextName(secureDir);
             try {
                 ChunkedTransform.transform(Paths.get(inFile), Paths.get(SECURE_DIR + outFile), key, fileSecure,
-                        true, buffer);
+                        true, buffer, false);
             } catch (IOException e) {
                 System.out.println("Could not encrypt " + inFile + ": " + e);
                 continue;
             }
             records.add(new Record(inFile, outFile, fileSecure, key.clone()));
             toDelete.add(inFile);
+            toSync.add(Paths.get(SECURE_DIR + outFile));
             if (toDelete.size() >= FLUSH_EVERY) {
-                flush(records, toDelete);
+                flush(records, toDelete, toSync);
             }
         }
-        flush(records, toDelete);
+        flush(records, toDelete, toSync);
     }
 
     /**
-     * Saves the records, and only then deletes the originals they cover: a crash before the save leaves
-     * the originals in place (plus an unused .encrypt file), never a file with no record.
+     * Flushes the new encrypted files to disk, saves the records, and only then deletes the originals they
+     * cover: a crash before the save leaves the originals in place (plus unused .encrypt files), never a
+     * file with no record or an original deleted before its encrypted copy is on disk.
      */
-    private static void flush(List<Record> records, List<String> toDelete) throws IOException {
+    private static void flush(List<Record> records, List<String> toDelete, List<Path> toSync) throws IOException {
         if (toDelete.isEmpty()) {
             return;
         }
+        ChunkedTransform.syncAll(toSync);
+        toSync.clear();
         Record.writeRecords(records);
         for (String inFile : toDelete) {
             Files.delete(Paths.get(inFile));

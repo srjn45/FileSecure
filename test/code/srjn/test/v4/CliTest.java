@@ -227,6 +227,36 @@ public class CliTest {
         });
     }
 
+    /** More files than one flush batch holds (256), one at a time and with 4 jobs. */
+    public void testManySmallFilesAcrossBatches() throws Exception {
+        for (String jobs : new String[] { "1", "4" }) {
+            inTemp(dir -> {
+                Map<String, byte[]> files = new TreeMap<>();
+                for (int i = 0; i < 600; i++) {
+                    files.put("d" + (i % 7) + "/f" + i + ".bin", TestFiles.randomBytes(1 + i * 13, i));
+                }
+                for (Map.Entry<String, byte[]> e : files.entrySet()) {
+                    write(dir, e.getKey(), e.getValue());
+                }
+
+                Run lock = run(dir, answers("pw", "pw"), "lock", "--all", "--jobs", jobs);
+                assertEquals(0, lock.code, lock.toString());
+                assertTrue(lock.output.contains("Locked 600 files"), lock.toString());
+                assertTrue(plainFiles(dir).isEmpty(), "originals gone (jobs " + jobs + ")");
+                assertEquals(600, countFs4(dir), "one .fs4 per file");
+                for (String n : lockerNames(dir)) {
+                    assertFalse(n.endsWith(".part"), "no .part left: " + n);
+                }
+
+                Run unlock = run(dir, answers("pw"), "unlock", "--all", "--jobs", jobs);
+                assertEquals(0, unlock.code, unlock.toString());
+                assertTrue(unlock.output.contains("Unlocked 600 files"), unlock.toString());
+                assertSameFiles(files, plainFiles(dir));
+                assertEquals(Collections.singletonList("locker.fs4"), lockerNames(dir), "locker emptied");
+            });
+        }
+    }
+
     public void testLockAddsToExistingLockerWithSamePassword() throws Exception {
         inTemp(dir -> {
             write(dir, "one.txt", "1".getBytes(StandardCharsets.UTF_8));

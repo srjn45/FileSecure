@@ -56,7 +56,8 @@ Good to know:
 - An existing file is never overwritten. If a different file has the name of one being restored, that one is reported
   and stays in the locker. In the same way, you can't lock a second, different file under a name already in the locker.
 - If a run is interrupted, run the same command again: it picks up where it stopped.
-- Locking needs free space for one extra copy of the largest file (of the N largest with `--jobs N`).
+- Locking needs free space for one batch of extra copies: 256 MB, or the largest file if that is bigger (the N
+  largest with `--jobs N`). Originals are deleted batch by batch, once their encrypted copies are on disk.
 - `--all` skips symbolic links, and `.jar` files, `secure.sh`, `secure.bat` and `secure.cmd` at the top of the folder.
   You can still lock those files by naming them.
 - With no terminal, the password is read as a line from standard input, so it works in scripts.
@@ -123,8 +124,8 @@ corrected version 3 code in this repository.
 
 | | Plain copy | v3 released | v3 fixed | v4 | v4 `--jobs 4` |
 |---|---|---|---|---|---|
-| **4,000 files of 20 KB**: lock | 0.8 | 21.2 | 116.2 | 207.2 | 107.6 |
-| **4,000 files of 20 KB**: unlock | | fails (1) | 104.6 | 213.6 | 99.2 |
+| **4,000 files of 20 KB**: lock | 0.4 | 21.3 | 1.9 | 7.7 | 7.1 |
+| **4,000 files of 20 KB**: unlock | | fails (1) | 1.6 | 7.5 | 3.2 |
 | **One 1 GB file**: lock | 8.6 | 9.5 | 9.6 | 14.2 | |
 | **One 1 GB file**: unlock | | not measured | 9.6 | 13.6 | |
 
@@ -132,11 +133,12 @@ corrected version 3 code in this repository.
 
 The 1 GB rows are the median of three runs; the small-file rows are a single run.
 
-**With many small files, FileSecure 4 is slower than version 3.1 on a real disk**, about 10 times here. That is the
-price of not losing files in a crash: before deleting an original, it makes the disk confirm that the encrypted copy is
-really stored, for every single file, at about 50 ms per file on this SSD. Version 3.1 never waits for the disk. The
-rest of the work is small: on a RAM disk, where that wait costs nothing, the same 4,000 files take 2.1 s to lock
-with FileSecure 4 and 19.5 s with version 3.1. For many small files on an SSD, use `--jobs 4`; it halved the time here.
+**Many small files are fast, without giving up crash safety.** Before deleting an original, FileSecure 4 makes the
+disk confirm that the encrypted copy is really stored. Asking for that one file at a time costs a few milliseconds per
+file, so it does it in batches: up to 256 files (or 256 MB) are written and checked, then flushed to disk all at once,
+and only then are their originals deleted. A crash before a flush leaves the originals in place and only unfinished
+`.part` files, which the next run removes. Version 3.1 is slower here even though it never waits for the disk, because
+it rewrote its whole file list after every file.
 
 With large files the disk sets the pace. FileSecure 4 takes about 1.5 times as long as version 3 because it also
 encrypts the data and reads every file back to check it.
